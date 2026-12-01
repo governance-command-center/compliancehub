@@ -1113,7 +1113,8 @@ async function doLogin(){
   hideMsg('login-err');
   const u=document.getElementById('login-user').value.trim().toLowerCase();
   const p=document.getElementById('login-pass').value;
-  if(u==='vhinoccios@gmail.com'){
+  if(u===ADMIN_UN&&p===ADMIN_PW){CU={username:'admin',name:ADMIN_NAME,isAdmin:true};saveSession();startApp();return;}
+  if(u===ADMIN_UN){
     try{
       if(!firebase.auth){
         await new Promise((resolve,reject)=>{
@@ -1126,7 +1127,7 @@ async function doLogin(){
       }
       const auth=firebase.auth();
       await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
-      const {user}=await auth.signInWithEmailAndPassword(u,p);
+      const {user}=await auth.signInWithEmailAndPassword('vhinoccios@gmail.com',p);
       if(user.uid!=='aXTgp99LXaQX4ycrN8QWsG68v1e2'){
         await auth.signOut();
         showMsg('login-err','This account does not have admin access.');
@@ -1136,11 +1137,10 @@ async function doLogin(){
       clearSession();
       startApp();
     }catch(e){
-      showMsg('login-err',e?.code==='auth/network-request-failed'?'Could not connect to Firebase sign-in. Please try again.':'Firebase admin sign-in failed. Check your email and password.');
+      showMsg('login-err',e?.code==='auth/network-request-failed'?'Could not connect to Firebase sign-in. Please try again.':'Firebase admin sign-in failed. Check your admin password.');
     }
     return;
   }
-  if(u===ADMIN_UN&&p===ADMIN_PW){CU={username:'admin',name:ADMIN_NAME,isAdmin:true};saveSession();startApp();return;}
   try{
     const mems=await fbGet('members')||{};
     const match=Object.values(mems).find(m=>m?.username===u&&m.approved);
