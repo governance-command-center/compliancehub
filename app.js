@@ -2159,13 +2159,12 @@ function ohStatusLabel(status){
 }
 const ohSelections={};
 
-let ohMode='today', ohPeriod='week', ohAnchor='', ohMetric='', ohDetail='';
+let ohMode='today', ohPeriod='week', ohAnchor='', ohDetail='';
 
 function ohSetView(settings){
   if(settings.mode)ohMode=settings.mode;
   if(settings.period)ohPeriod=settings.period;
   if(settings.anchor)ohAnchor=settings.anchor;
-  if('metric' in settings)ohMetric=settings.metric;
   ohDetail=settings.detail||'';
   renderLiveTrackers();
 }
@@ -2190,7 +2189,7 @@ function ohHistoryDates(anchor,period,today){
   const days=[];
   for(const day=new Date(start);day<end;day.setDate(day.getDate()+1)){
     const iso=ds(day);
-    if(iso>=today)break;
+    if(iso>today)break;
     if(day.getDay()%6!==0)days.push(iso);
   }
   return days;
@@ -2203,11 +2202,28 @@ function ohHistoryValue(sheet,row,ri,status,day,cols){
   return Number(value);
 }
 
-function ohHistoryTable(headers,rows){
-  const cell=' style="text-align:left;padding:8px 12px;border-bottom:1px solid var(--border)"';
-  return '<div style="overflow:auto"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead><tr>'+
-    headers.map(label=>'<th scope="col"'+cell+'>'+escHtml(label)+'</th>').join('')+
-    '</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(html=>'<td'+cell+'>'+html+'</td>').join('')+'</tr>').join('')+
+
+function ohHistoryTable(firstLabel,statuses,rows,withActions=false){
+  const cell=' style="text-align:center;padding:8px 10px;border:1px solid var(--border)"';
+  const first=' style="text-align:left;white-space:nowrap;padding:8px 12px;border:1px solid var(--border)"';
+  const grouped=statuses.some(([, ,group])=>group);
+  const span=grouped?' rowspan="2"':'';
+  const groups=[];
+  for(const [,label,group] of statuses){
+    const previous=groups[groups.length-1];
+    if(group&&previous?.name===group)previous.labels.push(label);
+    else groups.push({name:group,labels:[label]});
+  }
+  return '<div style="overflow:auto"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead style="background:var(--blue-light)"><tr>'+
+    '<th scope="col"'+first+span+'>'+escHtml(firstLabel)+'</th>'+
+    groups.map(({name,labels})=>name
+      ?'<th scope="colgroup"'+cell+' colspan="'+labels.length+'">'+escHtml(name)+'</th>'
+      :'<th scope="col"'+cell+span+'>'+escHtml(labels[0])+'</th>').join('')+
+    (withActions?'<th scope="col"'+cell+span+'>Stores</th>':'')+'</tr>'+
+    (grouped?'<tr>'+groups.filter(group=>group.name).flatMap(group=>group.labels)
+      .map(label=>'<th scope="col"'+cell+'>'+escHtml(label)+'</th>').join('')+'</tr>':'')+
+    '</thead><tbody>'+rows.map(([label,...values])=>'<tr><th scope="row"'+first+'>'+escHtml(label)+'</th>'+
+      values.map(html=>'<td'+cell+'>'+html+'</td>').join('')+'</tr>').join('')+
     '</tbody></table></div>';
 }
 
@@ -2215,36 +2231,33 @@ function ohHistory(sheet,view,today){
   const formatDay=day=>new Date(day+'T12:00:00').toLocaleDateString('en-PH',{weekday:'short',month:'short',day:'numeric',year:'numeric'});
   const anchor=ohAnchor&&ohAnchor<=today?ohAnchor:today;
   const days=ohHistoryDates(anchor,ohPeriod,today);
-  const metrics=new Map();
-  for(const day of days.length?days:[anchor]){
-    for(const status of ohStatuses(view.platform,day))metrics.set(String(status[0]),ohStatusLabel(status));
-  }
-  const metric=metrics.has(ohMetric)?ohMetric:metrics.keys().next().value;
   const stores=(sheet.rows||[]).flatMap((row,ri)=>
     row?.[0]&&String(row[3]||'').toUpperCase()!=='TOTAL'&&ohPlatform(row)===view.platform?[[row,ri]]:[]);
-  const snapshot=day=>{
+  const snapshots=days.map(day=>{
     const statuses=ohStatuses(view.platform,day);
     const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[]);
     const rows=stores.map(([row,ri])=>({
       brand:row[0],
       values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols))
     }));
-    return {statuses,rows};
-  };
-  const output=value=>value===null?'—':escHtml(value);
-  const rows=days.map(day=>{
-    const {statuses,rows}=snapshot(day);
-    const index=statuses.findIndex(([id])=>String(id)===metric);
-    const counts=index<0?[]:rows.map(row=>row.values[index]).filter(value=>value!==null);
-    const value=counts.length?counts.reduce((sum,count)=>sum+count,0):null;
-    return [escHtml(formatDay(day)),output(value),escHtml(counts.length),ohViewButton('View stores',ohDetail===day,{detail:day})];
+    return {day,statuses,rows};
   });
+  const columns=[...new Map(snapshots.flatMap(({statuses})=>statuses.map(status=>[status[0],status]))).values()];
+  const output=value=>value===null?'—':escHtml(value);
+  const rows=snapshots.map(({day,statuses,rows})=>{
+    const totals=new Map(statuses.map(([id],index)=>{
+      const counts=rows.map(row=>row.values[index]).filter(value=>value!==null);
+      return [id,counts.length?counts.reduce((sum,count)=>sum+count,0):null];
+    }));
+    return [formatDay(day),...columns.map(([id])=>output(totals.get(id)??null)),
+      ohViewButton('View stores',ohDetail===day,{detail:day})];
+  });
+  const selected=snapshots.find(({day})=>day===ohDetail);
   let detail='';
-  if(days.includes(ohDetail)){
-    const {statuses,rows}=snapshot(ohDetail);
-    const reported=rows.filter(row=>row.values.some(value=>value!==null));
-    detail='<div style="padding:12px 14px;border-top:1px solid var(--border)"><h3>'+escHtml(formatDay(ohDetail))+'</h3>'+
-      (reported.length?ohHistoryTable(['Store',...statuses.map(ohStatusLabel)],reported.map(row=>[escHtml(row.brand),...row.values.map(output)])):
+  if(selected){
+    const reported=selected.rows.filter(row=>row.values.some(value=>value!==null));
+    detail='<div style="padding:12px 14px;border-top:1px solid var(--border)"><h3>'+escHtml(formatDay(selected.day))+'</h3>'+
+      (reported.length?ohHistoryTable('Store',selected.statuses,reported.map(row=>[row.brand,...row.values.map(output)])):
         '<p>No store counts were entered for this date.</p>')+'</div>';
   }
   return '<div style="padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">'+
@@ -2252,12 +2265,9 @@ function ohHistory(sheet,view,today){
     (ohPeriod==='month'
       ?'<label>Month <input type="month" class="finput" value="'+escHtml(anchor.slice(0,7))+'" max="'+today.slice(0,7)+'" onchange="if(this.value)ohSetView({anchor:this.value+\'-01\'})"></label>'
       :'<label>Week of <input type="date" class="finput" value="'+escHtml(anchor)+'" max="'+today+'" onchange="if(this.value)ohSetView({anchor:this.value})"></label>')+
-    '<label>Status <select class="finput" onchange="ohSetView({metric:this.value})">'+
-    [...metrics].map(([id,label])=>'<option value="'+escHtml(id)+'"'+(id===metric?' selected':'')+'>'+escHtml(label)+'</option>').join('')+
-    '</select></label></div><p style="padding:0 14px;font-size:12px;color:var(--text3)">0 means zero was entered. — means no count is available.</p>'+
-    (rows.length?ohHistoryTable(['Date','Reported count','Stores reporting',''],rows):'<p style="padding:0 14px 14px">No past tracking dates in this period.</p>')+detail;
+    '</div><p style="padding:0 14px;font-size:12px;color:var(--text3)">Totals include saved store counts for each status. 0 means zero was entered. — means no count is available.</p>'+
+    (rows.length?ohHistoryTable('Date',columns,rows,true):'<p style="padding:0 14px 14px">No tracking dates in this period.</p>')+detail;
 }
-
 function ohPlatform(row){
   const platform=String(row?.[1]||'').trim().toLowerCase();
   return platform==='tiktok shop'?'tiktok':platform;
