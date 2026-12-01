@@ -2471,24 +2471,30 @@ function buildOrderHealthDashboardRow(progress,date){
   const {status,total,done,regions,owners}=progress;
   const pct=done===total?100:Math.min(99,Math.round(done/total*100));
   const colOf=function(p){return p>=100?'var(--green)':p>0?'var(--yellow)':'var(--red)';};
+  // Standardised layout: one row per region (label · bar · count) with platform chips beneath.
   const chips=regions.map(function(r){
     const col=colOf(r.pct);
-    const breakdown='<div style="display:flex;flex-wrap:wrap;gap:2px 8px;font-size:10px;margin:2px 0 5px">'+r.platforms.map(platform=>
-      '<span style="white-space:nowrap"><strong>'+escHtml(platform.name)+'</strong> '+platform.done+'/'+platform.total+'</span>'
-    ).join('')+'</div>';
-    return '<div style="flex-basis:100%"><div style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:20px;background:'+col+'18;border:1px solid '+col+'44;margin:2px">'
-      +'<span style="font-size:10px;font-weight:700;color:'+col+'">'+escHtml(r.name)+'</span>'
-      +'<span style="font-size:10px;color:'+col+'">'+r.done+'/'+r.total+' brands complete</span>'
-    +'</div>'+breakdown+'</div>';
+    const plats=r.platforms.map(function(p){
+      const pc=colOf(p.total&&p.done>=p.total?100:p.done>0?50:0);
+      return '<span class="oh-plat" style="--c:'+pc+'"><i class="oh-dot"></i>'+escHtml(p.name)+' <b>'+p.done+'/'+p.total+'</b></span>';
+    }).join('');
+    return '<div class="oh-reg" style="--c:'+col+'">'
+      +'<div class="oh-reg-head">'
+        +'<span class="oh-reg-name">'+escHtml(r.name)+'</span>'
+        +'<span class="oh-reg-bar"><i style="width:'+r.pct+'%"></i></span>'
+        +'<span class="oh-reg-count">'+r.done+'/'+r.total+'</span>'
+      +'</div>'
+      +'<div class="oh-reg-plats">'+plats+'</div>'
+    +'</div>';
   }).join('');
   const assigned=owners.slice(0,4).map(function(username){
     const name=escHtml(getMN(username));
     return '<span class="av" title="'+name+'" style="width:20px;height:20px;font-size:8px;margin-right:-2px">'+escHtml(ini(getMN(username)))+'</span>';
   }).join('')+(owners.length>4?' +'+(owners.length-4):'');
   return `<tr>
-    <td><div style="font-weight:600">Order Status Monitoring <span style="font-size:9px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div><span class="freq-chip fc-daily">daily</span>
-      <button type="button" class="btn sm" onclick="ltSelectOrderHealth()" style="font-size:10px;padding:2px 8px">Open tracker</button>
-      <div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:2px">${chips}</div></td>
+    <td><div style="font-weight:600">Order Status Monitoring <span style="font-size:9px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
+      <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button></div>
+      <div class="oh-regs">${chips}</div></td>
     <td style="text-align:center">${taskDateChip({},date)}</td>
     <td style="text-align:center"><span class="dl-chip">—</span></td>
     <td>${assigned||'—'}</td>

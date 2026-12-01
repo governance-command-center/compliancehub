@@ -717,3 +717,18 @@ button:focus-visible, a:focus-visible {
 #pg-incidents .inc-ov-foot{font-size:10px;color:var(--text3);margin-top:14px}
 @media(max-width:1000px){#pg-incidents .inc-ov-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:650px){#pg-incidents .inc-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#pg-incidents .inc-ov-grid{grid-template-columns:1fr}}
+
+/* ── Dashboard › Order Status Monitoring (standardised layout) ───────────── */
+.oh-meta{display:flex;align-items:center;gap:6px;margin-top:5px}
+.oh-open{font:600 10px/1 inherit;font-family:inherit;padding:3px 9px;border-radius:20px;border:1px solid var(--border);background:var(--surface,#fff);color:var(--text2);cursor:pointer;transition:all .15s}
+.oh-open:hover{border-color:var(--blue);color:var(--blue)}
+.oh-regs{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.oh-reg-head{display:grid;grid-template-columns:26px 1fr auto;align-items:center;gap:8px}
+.oh-reg-name{font-size:10px;font-weight:700;letter-spacing:.04em;color:var(--text2)}
+.oh-reg-bar{height:6px;background:var(--border);border-radius:6px;overflow:hidden}
+.oh-reg-bar i{display:block;height:100%;background:var(--c);border-radius:6px;transition:width .4s ease}
+.oh-reg-count{font-size:10px;font-weight:700;color:var(--c);min-width:42px;text-align:right;font-variant-numeric:tabular-nums}
+.oh-reg-plats{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 0 34px}
+.oh-plat{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--text3);padding:1px 7px;border-radius:20px;background:var(--bg,#f1f5f9);border:1px solid var(--border);white-space:nowrap}
+.oh-plat b{color:var(--text2);font-weight:700;font-variant-numeric:tabular-nums}
+.oh-dot{width:5px;height:5px;border-radius:50%;background:var(--c)}
