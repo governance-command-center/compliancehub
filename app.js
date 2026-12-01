@@ -8,7 +8,7 @@ firebase.initializeApp({
   appId:"1:780924840622:web:5180777620a99d6a731b3f"
 });
 const FDB=firebase.database();
-const ADMIN_UN='governancehub_admin',ADMIN_PW="REDACTED_FOR_SHARING",ADMIN_NAME='Governance Admin';
+const ADMIN_UN='governancehub_admin',ADMIN_NAME='Governance Admin';
 const SESSION_KEY='gh_session_v2';
 const ROLES=['HOD','Manager','Assist. Manager','Team Lead','Executive','Talent on Demand'];
 const LEAD_ROLES=['HOD','Manager','Assist. Manager','Team Lead'];
@@ -1034,7 +1034,7 @@ function initApp(){
   document.getElementById('auth-screen').style.display='flex';
   const session=loadSession();
   if(!session)return;
-  if(session.isAdmin){CU=session;startApp();return;}
+  if(session.isAdmin){clearSession();return;}
   fbGet('members').then(function(mems){
     mems=mems||{};
     const match=Object.values(mems).find(function(m){return m.username===session.username&&m.approved;});
@@ -1113,7 +1113,6 @@ async function doLogin(){
   hideMsg('login-err');
   const u=document.getElementById('login-user').value.trim().toLowerCase();
   const p=document.getElementById('login-pass').value;
-  if(u===ADMIN_UN&&p===ADMIN_PW){CU={username:'admin',name:ADMIN_NAME,isAdmin:true};saveSession();startApp();return;}
   if(u===ADMIN_UN){
     try{
       if(!firebase.auth){
