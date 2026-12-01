@@ -2158,6 +2158,106 @@ function ohStatusLabel(status){
   return group?group+' — '+label:label;
 }
 const ohSelections={};
+
+let ohMode='today', ohPeriod='week', ohAnchor='', ohMetric='', ohDetail='';
+
+function ohSetView(settings){
+  if(settings.mode)ohMode=settings.mode;
+  if(settings.period)ohPeriod=settings.period;
+  if(settings.anchor)ohAnchor=settings.anchor;
+  if('metric' in settings)ohMetric=settings.metric;
+  ohDetail=settings.detail||'';
+  renderLiveTrackers();
+}
+
+function ohViewButton(label,active,settings){
+  return '<button type="button" class="btn sm '+(active?'primary':'')+'" aria-pressed="'+active+'" onclick="ohSetView('+escHtml(JSON.stringify(settings))+')">'+escHtml(label)+'</button>';
+}
+
+function ohModeTabs(){
+  return '<div aria-label="Order status view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
+    ohViewButton('Today',ohMode==='today',{mode:'today'})+
+    ohViewButton('History',ohMode==='history',{mode:'history'})+'</div>';
+}
+
+function ohHistoryDates(anchor,period,today){
+  const start=new Date(anchor+'T12:00:00');
+  if(period==='month')start.setDate(1);
+  else start.setDate(start.getDate()-((start.getDay()+6)%7));
+  const end=new Date(start);
+  if(period==='month')end.setMonth(end.getMonth()+1);
+  else end.setDate(end.getDate()+7);
+  const days=[];
+  for(const day=new Date(start);day<end;day.setDate(day.getDate()+1)){
+    const iso=ds(day);
+    if(iso>=today)break;
+    if(day.getDay()%6!==0)days.push(iso);
+  }
+  return days;
+}
+
+function ohHistoryValue(sheet,row,ri,status,day,cols){
+  const col=ohColumn(status,day,cols);
+  const value=typeof status==='number'?row[col]:sheet.ohCounts?.[ri]?.[col]?.value;
+  if(value==null||String(value).trim()===''||!Number.isFinite(Number(value)))return null;
+  return Number(value);
+}
+
+function ohHistoryTable(headers,rows){
+  const cell=' style="text-align:left;padding:8px 12px;border-bottom:1px solid var(--border)"';
+  return '<div style="overflow:auto"><table style="border-collapse:collapse;width:100%;font-size:12px"><thead><tr>'+
+    headers.map(label=>'<th scope="col"'+cell+'>'+escHtml(label)+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(html=>'<td'+cell+'>'+html+'</td>').join('')+'</tr>').join('')+
+    '</tbody></table></div>';
+}
+
+function ohHistory(sheet,view,today){
+  const formatDay=day=>new Date(day+'T12:00:00').toLocaleDateString('en-PH',{weekday:'short',month:'short',day:'numeric',year:'numeric'});
+  const anchor=ohAnchor&&ohAnchor<=today?ohAnchor:today;
+  const days=ohHistoryDates(anchor,ohPeriod,today);
+  const metrics=new Map();
+  for(const day of days.length?days:[anchor]){
+    for(const status of ohStatuses(view.platform,day))metrics.set(String(status[0]),ohStatusLabel(status));
+  }
+  const metric=metrics.has(ohMetric)?ohMetric:metrics.keys().next().value;
+  const stores=(sheet.rows||[]).flatMap((row,ri)=>
+    row?.[0]&&String(row[3]||'').toUpperCase()!=='TOTAL'&&ohPlatform(row)===view.platform?[[row,ri]]:[]);
+  const snapshot=day=>{
+    const statuses=ohStatuses(view.platform,day);
+    const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[]);
+    const rows=stores.map(([row,ri])=>({
+      brand:row[0],
+      values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols))
+    }));
+    return {statuses,rows};
+  };
+  const output=value=>value===null?'—':escHtml(value);
+  const rows=days.map(day=>{
+    const {statuses,rows}=snapshot(day);
+    const index=statuses.findIndex(([id])=>String(id)===metric);
+    const counts=index<0?[]:rows.map(row=>row.values[index]).filter(value=>value!==null);
+    const value=counts.length?counts.reduce((sum,count)=>sum+count,0):null;
+    return [escHtml(formatDay(day)),output(value),escHtml(counts.length),ohViewButton('View stores',ohDetail===day,{detail:day})];
+  });
+  let detail='';
+  if(days.includes(ohDetail)){
+    const {statuses,rows}=snapshot(ohDetail);
+    const reported=rows.filter(row=>row.values.some(value=>value!==null));
+    detail='<div style="padding:12px 14px;border-top:1px solid var(--border)"><h3>'+escHtml(formatDay(ohDetail))+'</h3>'+
+      (reported.length?ohHistoryTable(['Store',...statuses.map(ohStatusLabel)],reported.map(row=>[escHtml(row.brand),...row.values.map(output)])):
+        '<p>No store counts were entered for this date.</p>')+'</div>';
+  }
+  return '<div style="padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">'+
+    ohViewButton('Weekly',ohPeriod==='week',{period:'week'})+ohViewButton('Monthly',ohPeriod==='month',{period:'month'})+
+    (ohPeriod==='month'
+      ?'<label>Month <input type="month" class="finput" value="'+escHtml(anchor.slice(0,7))+'" max="'+today.slice(0,7)+'" onchange="if(this.value)ohSetView({anchor:this.value+\'-01\'})"></label>'
+      :'<label>Week of <input type="date" class="finput" value="'+escHtml(anchor)+'" max="'+today+'" onchange="if(this.value)ohSetView({anchor:this.value})"></label>')+
+    '<label>Status <select class="finput" onchange="ohSetView({metric:this.value})">'+
+    [...metrics].map(([id,label])=>'<option value="'+escHtml(id)+'"'+(id===metric?' selected':'')+'>'+escHtml(label)+'</option>').join('')+
+    '</select></label></div><p style="padding:0 14px;font-size:12px;color:var(--text3)">0 means zero was entered. — means no count is available.</p>'+
+    (rows.length?ohHistoryTable(['Date','Reported count','Stores reporting',''],rows):'<p style="padding:0 14px 14px">No past tracking dates in this period.</p>')+detail;
+}
+
 function ohPlatform(row){
   const platform=String(row?.[1]||'').trim().toLowerCase();
   return platform==='tiktok shop'?'tiktok':platform;
@@ -8525,7 +8625,7 @@ function buildTrackerContent(key){
   // control lets anyone step back through past weeks (per region/sheet) as a read-only
   // reference view; "Next week ▶" steps back toward — and stops at — the current week.
   var weekNavHtml='';
-  if(t.category==='AO Tracker'&&_activeTrackerSheet!=='Exited'){
+  if(t.category==='AO Tracker'&&!t.ohLinked&&_activeTrackerSheet!=='Exited'){
     var _woKey=aoWeekOffsetKey(key,_activeTrackerSheet);
     var _wo=_aoWeekOffset[_woKey]||0;
     var mon2=new Date();
@@ -8621,7 +8721,12 @@ function buildTrackerContent(key){
       +(isDefaultWin?'':'<span style="font-size:10px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;padding:2px 8px;border-radius:20px">📌 Older weeks shown — view only, for reference</span>')
     +'</div>';
   }
-  return tabsHtml+(t.ohLinked&&!isAOExitedTab&&sh?ohTabs(_activeTrackerSheet,ohView(sh,_activeTrackerSheet)):'')+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
+  if(t.ohLinked&&!isAOExitedTab&&sh){
+    const view=ohView(sh,_activeTrackerSheet);
+    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+
+      (ohMode==='history'?ohHistory(sh,view,ds(now())):buildAOTable(key,_activeTrackerSheet,sh));
+  }
+  return tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
 }
 
 function ltSetSheet(key,sheet){_activeTrackerSheet=sheet;renderLiveTrackers();}
@@ -9085,7 +9190,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   // Week being viewed: 0 = live current week (default, editable as normal); a negative
   // offset (set via the "◀ Prev week" control above the tabs) steps back through past weeks
   // for reference — at least one week back is always available. See _aoWeekOffset.
-  const _aoWo=_aoWeekOffset[aoWeekOffsetKey(trackerKey,sheetKey)]||0;
+  const _aoWo=view?0:(_aoWeekOffset[aoWeekOffsetKey(trackerKey,sheetKey)]||0);
   const isRefWeek=_aoWo!==0;
 
   // Build Mon-Fri of the viewed week (current week when offset is 0)
@@ -9164,6 +9269,12 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   }
 
 
+
+  if(view){
+    const todayColumns=dateCols.filter(dc=>dc.isToday);
+    if(!todayColumns.length)return '<p style="padding:14px">No order status tracking scheduled for today.</p>';
+    dateCols.splice(0,dateCols.length,...todayColumns);
+  }
 
   dateCols.forEach(dc=>{
     dc.statuses=view?ohStatuses(view.platform,dc.colDateStr):[[0,dc.h1a],[1,dc.h1b]];
