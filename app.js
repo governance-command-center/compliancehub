@@ -2340,6 +2340,7 @@ function ohHistory(sheet,view,today){
     const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[]);
     const rows=stores.map(([row,ri])=>({
       brand:row[0],
+      active:aoRowIsActive(sheet,ri),
       values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols))
     }));
     return {day,statuses,rows};
@@ -2347,11 +2348,15 @@ function ohHistory(sheet,view,today){
   const columns=[...new Map(snapshots.flatMap(({statuses})=>statuses.map(status=>[status[0],status]))).values()];
   const output=value=>value===null?'—':escHtml(value);
   const rows=snapshots.map(({day,statuses,rows})=>{
+    const eligible=rows.filter(row=>row.active||row.values.some(value=>value!==null)).length;
     const totals=new Map(statuses.map(([id],index)=>{
       const counts=rows.map(row=>row.values[index]).filter(value=>value!==null);
-      return [id,counts.length?counts.reduce((sum,count)=>sum+count,0):null];
+      const total=counts.length?counts.reduce((sum,count)=>sum+count,0):null;
+      const coverage=counts.length>0&&counts.length<eligible
+        ? '<div style="font-size:10px;color:var(--text3);white-space:nowrap">'+counts.length+' of '+eligible+' stores reported</div>' : '';
+      return [id,output(total)+coverage];
     }));
-    return [formatDay(day),...columns.map(([id])=>output(totals.get(id)??null)),
+    return [formatDay(day),...columns.map(([id])=>totals.get(id)??output(null)),
       ohViewButton('View stores',ohDetail===day,{detail:day})];
   });
   const selected=snapshots.find(({day})=>day===ohDetail);
@@ -2367,7 +2372,7 @@ function ohHistory(sheet,view,today){
     (ohPeriod==='month'
       ?'<label>Month <input type="month" class="finput" value="'+escHtml(anchor.slice(0,7))+'" max="'+today.slice(0,7)+'" onchange="if(this.value)ohSetView({anchor:this.value+\'-01\'})"></label>'
       :'<label>Week of <input type="date" class="finput" value="'+escHtml(anchor)+'" max="'+today+'" onchange="if(this.value)ohSetView({anchor:this.value})"></label>')+
-    '</div><p style="padding:0 14px;font-size:12px;color:var(--text3)">Totals include saved store counts for each status. 0 means zero was entered. — means no count is available.</p>'+
+    '</div><p style="padding:0 14px;font-size:12px;color:var(--text3)">Totals include saved store counts for each status. 0 means zero was entered. — means no count is available. Reporting coverage uses the current active store list plus any other stores with saved counts that day.</p>'+
     (rows.length?ohHistoryTable('Date',columns,rows,true):'<p style="padding:0 14px 14px">No tracking dates in this period.</p>')+detail;
 }
 function ohPlatform(row){
