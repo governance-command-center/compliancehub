@@ -1113,6 +1113,33 @@ async function doLogin(){
   hideMsg('login-err');
   const u=document.getElementById('login-user').value.trim().toLowerCase();
   const p=document.getElementById('login-pass').value;
+  if(u==='vhinoccios@gmail.com'){
+    try{
+      if(!firebase.auth){
+        await new Promise((resolve,reject)=>{
+          const script=document.createElement('script');
+          script.src='https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js';
+          script.onload=resolve;
+          script.onerror=reject;
+          document.head.appendChild(script);
+        });
+      }
+      const auth=firebase.auth();
+      await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+      const {user}=await auth.signInWithEmailAndPassword(u,p);
+      if(user.uid!=='aXTgp99LXaQX4ycrN8QWsG68v1e2'){
+        await auth.signOut();
+        showMsg('login-err','This account does not have admin access.');
+        return;
+      }
+      CU={username:'admin',name:ADMIN_NAME,isAdmin:true};
+      clearSession();
+      startApp();
+    }catch(e){
+      showMsg('login-err',e?.code==='auth/network-request-failed'?'Could not connect to Firebase sign-in. Please try again.':'Firebase admin sign-in failed. Check your email and password.');
+    }
+    return;
+  }
   if(u===ADMIN_UN&&p===ADMIN_PW){CU={username:'admin',name:ADMIN_NAME,isAdmin:true};saveSession();startApp();return;}
   try{
     const mems=await fbGet('members')||{};
@@ -1121,7 +1148,7 @@ async function doLogin(){
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){stopListeners();clearSession();CU=null;document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
   document.getElementById('loading-screen').style.display='none';
