@@ -1137,7 +1137,17 @@ async function doLogin(){
       clearSession();
       startApp();
     }catch(e){
-      showMsg('login-err',e?.code==='auth/network-request-failed'?'Could not connect to Firebase sign-in. Please try again.':'Firebase admin sign-in failed. Check your admin password.');
+      const code=/^auth\/[a-z-]+$/.test(e?.code||'')?e.code:'auth/setup-error';
+      const messages={
+        'auth/network-request-failed':'Could not connect to Firebase sign-in.',
+        'auth/invalid-credential':'Firebase rejected the admin credential.',
+        'auth/wrong-password':'Firebase rejected the admin password.',
+        'auth/user-not-found':'Firebase could not find the configured admin account.',
+        'auth/user-disabled':'The Firebase admin account is disabled.',
+        'auth/operation-not-allowed':'Email and password sign-in is disabled in Firebase.',
+        'auth/too-many-requests':'Firebase temporarily limited sign-in attempts.'
+      };
+      showMsg('login-err',(messages[code]||'Firebase admin sign-in failed.')+' ('+code+')');
     }
     return;
   }
