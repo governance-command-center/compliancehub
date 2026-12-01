@@ -97,6 +97,7 @@
         </button>
         <div style="display:flex;align-items:center;gap:4px;font-size:11px;color:#94a3b8"><div class="sync-dot" id="sync-dot"></div>Live</div>
         <div class="user-chip" id="user-chip"></div>
+        <button type="button" class="btn sm" id="own-password-button" onclick="openOwnPassword()" hidden>Change Password</button>
         <button class="btn sm" onclick="doLogout()" style="background:rgba(255,255,255,.08);color:#e2e8f0;border-color:rgba(255,255,255,.15)">Sign Out</button>
       </div>
     </nav>
@@ -145,7 +146,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
-<script src="app.js?v=order-status-history-grid"></script>
+<script src="app.js?v=member-change-password"></script>
 <link rel="stylesheet" href="incident-reports.css">
 <script src="incident-reports.js"></script>
 <script src="incident-edit.js"></script>

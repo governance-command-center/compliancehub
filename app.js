@@ -1046,14 +1046,79 @@ function initApp(){
 }
 document.addEventListener('DOMContentLoaded', initApp, {once:true});
 
+const MEMBER_PASSWORD_ITERATIONS=600000;
+
+async function memberPasswordDigest(password,salt){
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt,iterations:MEMBER_PASSWORD_ITERATIONS,hash:'SHA-256'},key,256);
+  return Array.from(new Uint8Array(bits),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+async function memberPasswordMatches(password,stored){
+  if(typeof stored==='string')return stored===password;
+  if(stored?.version!==1||!/^[0-9a-f]{32}$/.test(stored.salt)||!/^[0-9a-f]{64}$/.test(stored.digest))return false;
+  const salt=Uint8Array.from(stored.salt.match(/../g),byte=>parseInt(byte,16));
+  return await memberPasswordDigest(password,salt)===stored.digest;
+}
+
+function openOwnPassword(){
+  if(!CU||CU.isAdmin)return;
+  document.getElementById('mt-title').textContent='Change Password';
+  document.getElementById('mt-body').innerHTML=`
+    <form onsubmit="event.preventDefault();saveOwnPassword(this)">
+      <div class="fg"><label class="flabel" for="own-current">Current Password</label><input class="finput nb" id="own-current" type="password" autocomplete="current-password" required></div>
+      <div class="fg"><label class="flabel" for="own-new">New Password</label><input class="finput nb" id="own-new" type="password" autocomplete="new-password" minlength="8" required></div>
+      <div class="fg"><label class="flabel" for="own-confirm">Confirm New Password</label><input class="finput nb" id="own-confirm" type="password" autocomplete="new-password" required></div>
+      <div class="msg err" role="alert" hidden></div>
+      <div class="form-actions"><button type="submit" class="btn primary">Change Password</button><button type="button" class="btn" onclick="closeModal('modal-task')">Cancel</button></div>
+    </form>`;
+  openModal('modal-task');
+  document.getElementById('own-current').focus();
+}
+
+async function saveOwnPassword(form){
+  if(!CU||CU.isAdmin)return;
+  const user=CU,submit=form.querySelector('[type=submit]'),error=form.querySelector('[role=alert]');
+  const showError=message=>{error.textContent=message;error.hidden=false;};
+  const current=form.querySelector('#own-current').value;
+  const password=form.querySelector('#own-new').value;
+  if(password.length<8)return showError('Use at least 8 characters.');
+  if(password!==form.querySelector('#own-confirm').value)return showError('New passwords do not match.');
+  if(password===current)return showError('Choose a different password.');
+  if(submit.disabled)return;
+  submit.disabled=true;
+  error.hidden=true;
+  try{
+    const members=await fbGet('members')||{};
+    const entry=Object.entries(members).find(([,m])=>m?.username===user.username&&m.approved);
+    if(!entry||!await memberPasswordMatches(current,entry[1].password))return showError('Current password is incorrect.');
+    const [id,member]=entry;
+    const salt=crypto.getRandomValues(new Uint8Array(16));
+    const replacement={version:1,salt:Array.from(salt,byte=>byte.toString(16).padStart(2,'0')).join(''),digest:await memberPasswordDigest(password,salt)};
+    if(CU!==user||!form.isConnected)return;
+    const result=await fbRef('members/'+id).transaction(record=>{
+      if(record===null)return null;
+      const stored=record?.password,verified=member.password;
+      const same=typeof verified==='string'?stored===verified:
+        stored?.version===verified.version&&stored.salt===verified.salt&&stored.digest===verified.digest;
+      if(record?.username===user.username&&record.approved&&same)return {...record,password:replacement};
+    },undefined,false);
+    if(!result.committed||result.snapshot.val()?.password?.digest!==replacement.digest)return showError('The account changed while saving. Try again with your current password.');
+    if(CU===user&&form.isConnected){form.reset();closeModal('modal-task');toast('Password changed. Use your new password next time you sign in.');}
+  }catch(e){showError('Could not change your password. Please try again.');}
+  finally{submit.disabled=false;}
+}
+
 async function doLogin(){
   hideMsg('login-err');
   const u=document.getElementById('login-user').value.trim().toLowerCase();
   const p=document.getElementById('login-pass').value;
   if(u===ADMIN_UN&&p===ADMIN_PW){CU={username:'admin',name:ADMIN_NAME,isAdmin:true};saveSession();startApp();return;}
-  const mems=await fbGet('members')||{};
-  const match=Object.values(mems).find(m=>m.username===u&&m.password===p&&m.approved);
-  if(match){CU={username:match.username,name:match.name,isAdmin:false,role:match.role,ltAccess:!!match.ltAccess};saveSession();startApp();return;}
+  try{
+    const mems=await fbGet('members')||{};
+    const match=Object.values(mems).find(m=>m?.username===u&&m.approved);
+    if(match&&await memberPasswordMatches(p,match.password)){CU={username:match.username,name:match.name,isAdmin:false,role:match.role,ltAccess:!!match.ltAccess};saveSession();startApp();return;}
+  }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
 function doLogout(){stopListeners();clearSession();CU=null;document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
@@ -1062,6 +1127,7 @@ function startApp(){
   document.getElementById('loading-screen').style.display='none';
   document.getElementById('auth-screen').style.display='none';
   document.getElementById('app').style.display='flex';
+  document.getElementById('own-password-button').hidden=CU.isAdmin;
   buildNav();
   if(window.lucide)lucide.createIcons();
   document.getElementById('user-chip').innerHTML=`<span class="av${CU.isAdmin?' g':''}">${ini(CU.name)}</span>${CU.name}${CU.isAdmin?'&nbsp;<span class="admin-badge">Admin</span>':isTOD()?'&nbsp;<span class="tod-badge">TOD</span>':'&nbsp;<span class="role-badge">'+(CU.role||'Member')+'</span>'}`;
