@@ -908,7 +908,10 @@ function sbc(s){if(s==='Done')return'sb-d';if(s==='Ongoing')return'sb-o';if(s===
 function sdc(s){if(s==='Done')return'sd-d';if(s==='Ongoing')return'sd-o';if(s==='Needs Extension')return'sd-ne';if(s==='Escalated')return'sd-esc';return'sd-p';}
 function toast(msg,dur=2500){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),dur);}
 function openModal(id){document.getElementById(id).classList.add('open');}
-function closeModal(id){document.getElementById(id).classList.remove('open');}
+function closeModal(id){
+  if(id==='modal-task'&&CU?.mustChangePassword){doLogout();return;}
+  document.getElementById(id).classList.remove('open');
+}
 function showMsg(id,msg){const e=document.getElementById(id);if(e){e.textContent=msg;e.style.display='block';}}
 function hideMsg(id){const e=document.getElementById(id);if(e)e.style.display='none';}
 function saveSession(){if(CU)localStorage.setItem(SESSION_KEY,JSON.stringify(CU));}
@@ -1038,7 +1041,9 @@ function initApp(){
   fbGet('members').then(function(mems){
     mems=mems||{};
     const match=Object.values(mems).find(function(m){return m.username===session.username&&m.approved;});
-    if(match){CU=Object.assign({},session,{role:match.role,ltAccess:!!match.ltAccess});saveSession();startApp();}
+    if(CU)return;
+    if(!match||memberNeedsPasswordChange(match)){clearSession();return;}
+    CU=Object.assign({},session,{role:match.role,ltAccess:!!match.ltAccess});saveSession();startApp();
   }).catch(function(e){console.warn('Session restore failed:',e.message);});
   fbGet('tasks').then(function(existing){
     if(!existing){const obj={};DEFAULT_TASKS.forEach(function(t){obj[t.id]=t;});fbSet('tasks',obj);fbSet('taskNextId',10);}
@@ -1061,16 +1066,22 @@ async function memberPasswordMatches(password,stored){
   return await memberPasswordDigest(password,salt)===stored.digest;
 }
 
+function memberNeedsPasswordChange(member){
+  return member.mustChangePassword===true||typeof member.password==='string';
+}
+
 function openOwnPassword(){
   if(!CU||CU.isAdmin)return;
-  document.getElementById('mt-title').textContent='Change Password';
+  const required=CU.mustChangePassword;
+  document.getElementById('mt-title').textContent=required?'Change Temporary Password':'Change Password';
   document.getElementById('mt-body').innerHTML=`
     <form onsubmit="event.preventDefault();saveOwnPassword(this)">
+      ${required?'<p>Set a new password to continue to ComplianceHub.</p>':''}
       <div class="fg"><label class="flabel" for="own-current">Current Password</label><input class="finput nb" id="own-current" type="password" autocomplete="current-password" required></div>
       <div class="fg"><label class="flabel" for="own-new">New Password</label><input class="finput nb" id="own-new" type="password" autocomplete="new-password" minlength="8" required></div>
       <div class="fg"><label class="flabel" for="own-confirm">Confirm New Password</label><input class="finput nb" id="own-confirm" type="password" autocomplete="new-password" required></div>
       <div class="msg err" role="alert" hidden></div>
-      <div class="form-actions"><button type="submit" class="btn primary">Change Password</button><button type="button" class="btn" onclick="closeModal('modal-task')">Cancel</button></div>
+      <div class="form-actions"><button type="submit" class="btn primary">Change Password</button><button type="button" class="btn" onclick="closeModal('modal-task')">${required?'Sign Out':'Cancel'}</button></div>
     </form>`;
   openModal('modal-task');
   document.getElementById('own-current').focus();
@@ -1101,10 +1112,16 @@ async function saveOwnPassword(form){
       const stored=record?.password,verified=member.password;
       const same=typeof verified==='string'?stored===verified:
         stored?.version===verified.version&&stored.salt===verified.salt&&stored.digest===verified.digest;
-      if(record?.username===user.username&&record.approved&&same)return {...record,password:replacement};
+      if(record?.username===user.username&&record.approved&&same)return {...record,password:replacement,mustChangePassword:false};
     },undefined,false);
     if(!result.committed||result.snapshot.val()?.password?.digest!==replacement.digest)return showError('The account changed while saving. Try again with your current password.');
-    if(CU===user&&form.isConnected){form.reset();closeModal('modal-task');toast('Password changed. Use your new password next time you sign in.');}
+    if(CU===user&&form.isConnected){
+      const required=user.mustChangePassword;
+      user.mustChangePassword=false;
+      form.reset();closeModal('modal-task');
+      if(required){saveSession();startApp();}
+      toast('Password changed. Use your new password next time you sign in.');
+    }
   }catch(e){showError('Could not change your password. Please try again.');}
   finally{submit.disabled=false;}
 }
@@ -1153,13 +1170,20 @@ async function doLogin(){
   try{
     const mems=await fbGet('members')||{};
     const match=Object.values(mems).find(m=>m?.username===u&&m.approved);
-    if(match&&await memberPasswordMatches(p,match.password)){CU={username:match.username,name:match.name,isAdmin:false,role:match.role,ltAccess:!!match.ltAccess};saveSession();startApp();return;}
+    if(match&&await memberPasswordMatches(p,match.password)){
+      if(CU)return;
+      CU={username:match.username,name:match.name,isAdmin:false,role:match.role,ltAccess:!!match.ltAccess,mustChangePassword:memberNeedsPasswordChange(match)};
+      document.getElementById('login-pass').value='';
+      if(CU.mustChangePassword){clearSession();openOwnPassword();return;}
+      saveSession();startApp();return;
+    }
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
+  if(!CU||CU.mustChangePassword)return;
   document.getElementById('loading-screen').style.display='none';
   document.getElementById('auth-screen').style.display='none';
   document.getElementById('app').style.display='flex';
@@ -1178,7 +1202,12 @@ function startApp(){
     D.members=v?Object.values(v).filter(Boolean):[];D._mLoaded=true;
     if(CU&&!CU.isAdmin){
       const me=D.members.find(m=>m.username===CU.username);
-      if(me){CU.ltAccess=!!me.ltAccess;CU.role=me.role;}
+      if(!me?.approved||memberNeedsPasswordChange(me)){
+        doLogout();
+        showMsg('login-err','Please sign in again with your current password.');
+        return;
+      }
+      CU.ltAccess=!!me.ltAccess;CU.role=me.role;
     }
     buildNav();rerender();
   });
@@ -3962,7 +3991,7 @@ async function addM(){
   const ltAccess=document.getElementById('nm-ltaccess')?.checked||false;
   if(!name||!user||!pass){toast('Name, username and password required');return;}
   if(user===ADMIN_UN||D.members.find(m=>m.username===user)){toast('Username already taken');return;}
-  await fbPush('members',{name,username:user,password:pass,role,region,reportsTo:rt,buddy,schedStart,schedEnd,breakMins,service,rate,ltAccess,approved:true});
+  await fbPush('members',{name,username:user,password:pass,mustChangePassword:true,role,region,reportsTo:rt,buddy,schedStart,schedEnd,breakMins,service,rate,ltAccess,approved:true});
   await logAct(0,ds(now()),CU.name,'Member Added: '+name,'MEMBER_ADDED');
   ['nm-n','nm-u','nm-p','nm-service','nm-rate'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const ltEl=document.getElementById('nm-ltaccess');if(ltEl)ltEl.checked=false;
@@ -4009,7 +4038,7 @@ async function saveMemberEdit(username){
       const rateRaw=document.getElementById('em-rate')?.value;
       const breakMinsRaw=document.getElementById('em-breakmins')?.value;
       const upd={name:document.getElementById('em-name').value.trim(),role:document.getElementById('em-role').value,region:document.getElementById('em-region')?.value||'',reportsTo:document.getElementById('em-rt')?.value||'',buddy:document.getElementById('em-buddy')?.value||'',schedStart:document.getElementById('em-schedstart')?.value||'',schedEnd:document.getElementById('em-schedend')?.value||'',breakMins:breakMinsRaw?parseInt(breakMinsRaw,10):0,service:document.getElementById('em-service')?.value.trim()||'',rate:rateRaw?parseFloat(rateRaw):0,ltAccess:document.getElementById('em-ltaccess')?.checked||false};
-      const np=document.getElementById('em-pass').value;if(np)upd.password=np;
+      const np=document.getElementById('em-pass').value;if(np){upd.password=np;upd.mustChangePassword=true;}
       await fbUpd(`members/${k}`,upd);toast('Member updated');break;
     }
   }
@@ -4046,7 +4075,7 @@ async function saveMemberPasswordReset(username){
   const mems=await fbGet('members')||{};
   for(const[k,m]of Object.entries(mems)){
     if(m.username===username){
-      await fbUpd(`members/${k}`,{password:p1});
+      await fbUpd(`members/${k}`,{password:p1,mustChangePassword:true});
       await logAct(0,ds(now()),CU.name,'Password reset for: '+(m.name||username),'PASSWORD_RESET');
       toast('Password reset for '+(m.name||username)+'.');
       closeModal('modal-task');
@@ -4083,7 +4112,7 @@ async function bulkImport(evt){
       let added=0;
       for(const row of data){
         const name=(row[0]||'').toString().trim(),user=(row[1]||'').toString().trim().toLowerCase(),pass=(row[2]||'').toString().trim(),role=(row[3]||'Member').toString().trim(),rt=(row[4]||'').toString().trim(),region=(row[5]||'').toString().trim(),wh=(row[6]||'').toString().trim(),schedStart=(row[7]||'').toString().trim(),schedEnd=(row[8]||'').toString().trim();
-        if(name&&user&&pass&&user!==ADMIN_UN&&!D.members.find(m=>m.username===user)){await fbPush('members',{name,username:user,password:pass,role,reportsTo:rt,region,workingHours:wh,schedStart,schedEnd,approved:true,active:true});added++;}
+        if(name&&user&&pass&&user!==ADMIN_UN&&!D.members.find(m=>m.username===user)){await fbPush('members',{name,username:user,password:pass,mustChangePassword:true,role,reportsTo:rt,region,workingHours:wh,schedStart,schedEnd,approved:true,active:true});added++;}
       }
       toast(`Imported ${added} member(s)`);
     }catch(e){toast('Could not read file');}
@@ -12803,7 +12832,7 @@ document.addEventListener('click',e=>{
   const wsdd=document.getElementById('nav-dd-ws');if(wsdd&&!wsdd.contains(e.target))closeNavWsDD();
   ['ft-mdrop','grp-mdrop','inc-tag-drop'].forEach(id=>{const d=document.getElementById(id);if(d&&!d.contains(e.target)){const s=document.getElementById(id==='ft-mdrop'?'ft-ms':id==='grp-mdrop'?'grp-ms':'inc-tag-ms');if(s&&!s.contains(e.target))d.style.display='none';}});
 });
-document.querySelectorAll('.modal-bg').forEach(bg=>bg.addEventListener('click',e=>{if(e.target===bg)bg.classList.remove('open');}));
+document.querySelectorAll('.modal-bg').forEach(bg=>bg.addEventListener('click',e=>{if(e.target===bg)closeModal(bg.id);}));
 
 function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\n/g,'<br>');}
 
