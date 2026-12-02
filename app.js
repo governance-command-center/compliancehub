@@ -2234,7 +2234,7 @@ const OH_KEY='orderhealth';
 const OH_REGIONS=['MY','PH','SG','TH','VN'];
 const OH_DAILY_DEADLINE='11:00 AM SGT';
 const OH_VN_START='2026-12-02';
-const OH_VN_DEADLINES=['11:30 AM','2:30 PM','6:30 PM'];
+const OH_VN_DEADLINES=['12:30 PM','3:30 PM','7:30 PM'];
 let ohVnRound=0;
 function ohToday(region){
   const timeZone=region==='VN'?'Asia/Ho_Chi_Minh':'Asia/Singapore';
@@ -2249,7 +2249,7 @@ function ohSelectedRound(region,date){
   return ohRounds(region,date).includes(ohVnRound)?ohVnRound:0;
 }
 function ohRoundLabel(round){
-  return 'Check '+(round+1)+' · '+OH_VN_DEADLINES[round]+' ICT';
+  return 'Check '+(round+1)+' · '+OH_VN_DEADLINES[round]+' SGT';
 }
 function ohCheckTabs(region,today){
   const rounds=ohRounds(region,today);
