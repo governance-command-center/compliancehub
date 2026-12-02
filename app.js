@@ -3958,6 +3958,7 @@ function renderMembers(){
       <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;color:var(--text2)"><input type="checkbox" id="nm-ltaccess" style="width:15px;height:15px;cursor:pointer"/>Grant Live Tracker access <span style="font-weight:400;color:var(--text3);font-size:11px">(only matters for TOD role — normally hidden from TOD members)</span></label></div>
       <div class="form-actions">
         <button class="btn primary" onclick="addM()">Add Member</button>
+        <button class="btn" onclick="downloadMemberTemplate()">Download Import Template</button>
         <button class="btn" onclick="document.getElementById('bulk-f').click()">Bulk Import Excel</button>
         <input type="file" id="bulk-f" accept=".xlsx,.xls" style="display:none" onchange="bulkImport(event)"/>
       </div>
