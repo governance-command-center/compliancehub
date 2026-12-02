@@ -2232,6 +2232,10 @@ function buildDashboardTaskRows(list, date){
 // cells people fill in (a brand counts as tracked once either column has a value, 0 included).
 const OH_KEY='orderhealth';
 const OH_REGIONS=['MY','PH','SG','TH','VN'];
+const OH_DAILY_DEADLINE='11:00 AM';
+function ohDeadline(region){
+  return OH_REGIONS.includes(region)&&region!=='VN'?OH_DAILY_DEADLINE:'';
+}
 const OH_LABELS=['To Arrange Shipment','To Handover'];
 const OH_STATUSES={
   lazada:[['pack','To Pack'],[0,OH_LABELS[0]],[1,OH_LABELS[1]]],
@@ -2691,6 +2695,7 @@ function buildOrderHealthDashboardRow(progress,date){
   // Standardised layout: one row per region (label · bar · count) with platform chips beneath.
   const chips=regions.map(function(r){
     const col=colOf(r.pct);
+    const deadline=ohDeadline(r.name);
     const plats=r.platforms.map(function(p){
       const pc=colOf(p.total&&p.done>=p.total?100:p.done>0?50:0);
       return '<span class="oh-plat" style="--c:'+pc+'"><i class="oh-dot"></i>'+escHtml(p.name)+' <b>'+p.done+'/'+p.total+'</b></span>';
@@ -2698,6 +2703,7 @@ function buildOrderHealthDashboardRow(progress,date){
     return '<div class="oh-reg" style="--c:'+col+'">'
       +'<div class="oh-reg-head">'
         +'<span class="oh-reg-name">'+escHtml(r.name)+'</span>'
+        +(deadline?'<span title="Market local time">'+deadline+'</span>':'')
         +'<span class="oh-reg-bar"><i style="width:'+r.pct+'%"></i></span>'
         +'<span class="oh-reg-count">'+r.done+'/'+r.total+'</span>'
       +'</div>'
@@ -2713,7 +2719,7 @@ function buildOrderHealthDashboardRow(progress,date){
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button></div>
       <div class="oh-regs">${chips}</div></td>
     <td style="text-align:center">${taskDateChip({},date)}</td>
-    <td style="text-align:center"><span class="dl-chip">—</span></td>
+    <td style="text-align:center">${regions.some(r=>ohDeadline(r.name))?'<span class="dl-chip">'+OH_DAILY_DEADLINE+'</span><div style="font-size:10px;color:var(--text3)">Market local time</div>':'<span class="dl-chip">—</span>'}</td>
     <td>${assigned||'—'}</td>
     <td style="text-align:center"><span class="sbadge ${sbc(status)}"><span class="sdot ${sdc(status)}"></span>${status}</span></td>
     <td>${rateBarHtml(pct)}<div style="font-size:10px;color:var(--text3)">${done}/${total} brands complete</div></td>
@@ -8840,7 +8846,10 @@ function buildTrackerContent(key){
   }
   if(t.ohLinked&&!isAOExitedTab&&sh){
     const view=ohView(sh,_activeTrackerSheet);
-    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+
+    const deadline=ohDeadline(_activeTrackerSheet);
+    const deadlineHtml=ohMode==='today'&&deadline
+      ?'<p style="padding:0 14px;font-size:12px"><strong>Daily deadline</strong> '+deadline+' (market local time)</p>':'';
+    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+deadlineHtml+
       (ohMode==='history'?ohHistory(sh,view,ds(now())):buildAOTable(key,_activeTrackerSheet,sh));
   }
   return tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
