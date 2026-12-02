@@ -2232,6 +2232,33 @@ function buildDashboardTaskRows(list, date){
 // cells people fill in (a brand counts as tracked once either column has a value, 0 included).
 const OH_KEY='orderhealth';
 const OH_REGIONS=['MY','PH','SG','TH','VN'];
+const OH_DAILY_DEADLINE='11:00 AM SGT';
+const OH_VN_START='2026-12-02';
+const OH_VN_DEADLINES=['11:30 AM','2:30 PM','6:30 PM'];
+let ohVnRound=0;
+function ohToday(region){
+  const timeZone=region==='VN'?'Asia/Ho_Chi_Minh':'Asia/Singapore';
+  const parts=new Intl.DateTimeFormat('en',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now());
+  const fields=Object.fromEntries(parts.map(({type,value})=>[type,value]));
+  return fields.year+'-'+fields.month+'-'+fields.day;
+}
+function ohRounds(region,date){
+  return region==='VN'&&date>=OH_VN_START?[0,1,2]:[0];
+}
+function ohSelectedRound(region,date){
+  return ohRounds(region,date).includes(ohVnRound)?ohVnRound:0;
+}
+function ohRoundLabel(round){
+  return 'Check '+(round+1)+' · '+OH_VN_DEADLINES[round]+' ICT';
+}
+function ohCheckTabs(region,today){
+  const rounds=ohRounds(region,today);
+  return rounds.length>1?'<div aria-label="VN daily checks" style="display:flex;flex-wrap:wrap;gap:8px;padding:8px 14px">'+
+    rounds.map(round=>ohViewButton(ohRoundLabel(round),round===ohVnRound,{round})).join('')+'</div>':'';
+}
+function ohDeadline(region){
+  return OH_REGIONS.includes(region)&&region!=='VN'?OH_DAILY_DEADLINE:'';
+}
 const OH_LABELS=['To Arrange Shipment','To Handover'];
 const OH_STATUSES={
   lazada:[['pack','To Pack'],[0,OH_LABELS[0]],[1,OH_LABELS[1]]],
@@ -2265,6 +2292,7 @@ let ohMode='today', ohPeriod='week', ohAnchor='', ohDetail='';
 
 function ohSetView(settings){
   if(settings.mode)ohMode=settings.mode;
+  if(settings.round!==undefined)ohVnRound=settings.round;
   if(settings.period)ohPeriod=settings.period;
   if(settings.anchor)ohAnchor=settings.anchor;
   ohDetail=settings.detail||'';
@@ -2297,9 +2325,8 @@ function ohHistoryDates(anchor,period,today){
   return days;
 }
 
-function ohHistoryValue(sheet,row,ri,status,day,cols){
-  const col=ohColumn(status,day,cols);
-  const value=typeof status==='number'?row[col]:sheet.ohCounts?.[ri]?.[col]?.value;
+function ohHistoryValue(sheet,row,ri,status,day,cols,round){
+  const value=ohReadCount(sheet,row,ri,status,day,cols,round);
   if(value==null||String(value).trim()===''||!Number.isFinite(Number(value)))return null;
   return Number(value);
 }
@@ -2329,10 +2356,11 @@ function ohHistoryTable(firstLabel,statuses,rows,withActions=false){
     '</tbody></table></div>';
 }
 
-function ohHistory(sheet,view,today){
+function ohHistory(sheet,view,today,region){
+  const round=ohSelectedRound(region,today);
   const formatDay=day=>new Date(day+'T12:00:00').toLocaleDateString('en-PH',{weekday:'short',month:'short',day:'numeric',year:'numeric'});
   const anchor=ohAnchor&&ohAnchor<=today?ohAnchor:today;
-  const days=ohHistoryDates(anchor,ohPeriod,today);
+  const days=ohHistoryDates(anchor,ohPeriod,today).filter(day=>ohRounds(region,day).includes(round));
   const stores=(sheet.rows||[]).flatMap((row,ri)=>
     row?.[0]&&String(row[3]||'').toUpperCase()!=='TOTAL'&&ohPlatform(row)===view.platform?[[row,ri]]:[]);
   const snapshots=days.map(day=>{
@@ -2341,7 +2369,7 @@ function ohHistory(sheet,view,today){
     const rows=stores.map(([row,ri])=>({
       brand:row[0],
       active:aoRowIsActive(sheet,ri),
-      values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols))
+      values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols,round))
     }));
     return {day,statuses,rows};
   });
@@ -2416,8 +2444,13 @@ function ohVisibleRow(row,view){
     return String(row[column]||'').toLowerCase().includes((_aoFilter[field]||'').toLowerCase());
   });
 }
-function ohColumn(status,date,cols){
+function ohColumn(status,date,cols,round=0){
+  if(round>0)return 'check'+(round+1)+'_'+status+'-'+date;
   return typeof status==='number'?cols[status]:status+'-'+date;
+}
+function ohReadCount(sheet,row,ri,status,date,cols,round){
+  const column=ohColumn(status,date,cols,round);
+  return typeof column==='string'?sheet.ohCounts?.[ri]?.[column]?.value:row[column];
 }
 function ohWriteExtra(sheet,updates,ri,col,value,stamp){
   const cells=(sheet.ohCounts||={});
@@ -2634,17 +2667,18 @@ async function ohImportExcel(button){
 // Returns null when there is nothing to report (no tracker, future date, weekend, no brands).
 function ohDashboard(date){
   const t=ohTracker();
-  if(!t||!date||date>ds(now()))return null;
+  if(!t||!date)return null;
   const filled=function(v){return v!==null&&v!==undefined&&String(v).trim()!==''&&String(v).trim().toUpperCase()!=='OFF';};
   let total=0,done=0;
   const regions=[],ownerNames=new Set();
   OH_REGIONS.forEach(function(key){
-    const sh=t.sheets&&t.sheets[key];if(!sh)return;
+    const sh=t.sheets&&t.sheets[key];if(!sh||date>ohToday(key))return;
     const cols=aoFindDateCols(sh.row0||[],date,sh.row1||[]);
     if(!cols.length)return; // weekend
     const rows=sh.rows||[];
     let n=0,f=0;
     const platforms=new Map();
+    const rounds=ohRounds(key,date);
     rows.forEach(function(row,ri){
       if(!row||row[0]==null||!String(row[0]).trim()||String(row[0]).toUpperCase()==='TOTAL')return;
       if(!aoRowIsActive(sh,ri)||!ohTracksPlatform(ohPlatform(row)))return;
@@ -2653,15 +2687,15 @@ function ohDashboard(date){
       if(!platforms.has(platform)){
         platforms.set(platform,{
           name:platform==='tiktok'?'TikTok':String(row[1]||'').trim()||'Unassigned',
-          done:0,total:0
+          done:0,total:0,roundDone:rounds.map(()=>0)
         });
       }
       const platformProgress=platforms.get(platform);
-      const complete=statuses.every(([id])=>{
-        const column=ohColumn(id,date,cols);
-        const value=typeof id==='number'?row[column]:sh.ohCounts?.[ri]?.[column]?.value;
-        return filled(value);
-      });
+      const completedRounds=rounds.filter(round=>statuses.every(([id])=>
+        filled(ohReadCount(sh,row,ri,id,date,cols,round))
+      ));
+      completedRounds.forEach(round=>platformProgress.roundDone[round]++);
+      const complete=completedRounds.length===rounds.length;
       n++;
       platformProgress.total++;
       if(complete){
@@ -2675,7 +2709,8 @@ function ohDashboard(date){
     regions.push({name:key,total:n,done:f,pct:f===n?100:Math.min(99,Math.round(f/n*100)),platforms:[...platforms.values()]});
   });
   if(!total)return null;
-  const status=done===total?'Done':done>0?'Ongoing':'Pending';
+  const started=regions.some(region=>region.platforms.some(platform=>platform.roundDone.some(count=>count>0)));
+  const status=done===total?'Done':started?'Ongoing':'Pending';
   const owners=[];
   ownerNames.forEach(function(nm){
     const m=(D.members||[]).find(function(x){return x&&x.name&&x.name.trim().toLowerCase()===nm;});
@@ -2691,13 +2726,21 @@ function buildOrderHealthDashboardRow(progress,date){
   // Standardised layout: one row per region (label · bar · count) with platform chips beneath.
   const chips=regions.map(function(r){
     const col=colOf(r.pct);
+    const deadline=ohDeadline(r.name);
     const plats=r.platforms.map(function(p){
       const pc=colOf(p.total&&p.done>=p.total?100:p.done>0?50:0);
-      return '<span class="oh-plat" style="--c:'+pc+'"><i class="oh-dot"></i>'+escHtml(p.name)+' <b>'+p.done+'/'+p.total+'</b></span>';
+      if(p.roundDone.length===1){
+        return '<span class="oh-plat" style="--c:'+pc+'"><i class="oh-dot"></i>'+escHtml(p.name)+' <b>'+p.done+'/'+p.total+'</b></span>';
+      }
+      return '<div><strong>'+escHtml(p.name)+'</strong> '+p.roundDone.map((done,round)=>{
+        const color=colOf(done===p.total?100:done>0?50:0);
+        return '<span class="oh-plat" style="--c:'+color+'"><i class="oh-dot"></i>'+ohRoundLabel(round)+' <b>'+done+'/'+p.total+'</b></span>';
+      }).join(' ')+'</div>';
     }).join('');
     return '<div class="oh-reg" style="--c:'+col+'">'
       +'<div class="oh-reg-head">'
         +'<span class="oh-reg-name">'+escHtml(r.name)+'</span>'
+        +(deadline?'<span>'+deadline+'</span>':'')
         +'<span class="oh-reg-bar"><i style="width:'+r.pct+'%"></i></span>'
         +'<span class="oh-reg-count">'+r.done+'/'+r.total+'</span>'
       +'</div>'
@@ -2713,7 +2756,7 @@ function buildOrderHealthDashboardRow(progress,date){
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button></div>
       <div class="oh-regs">${chips}</div></td>
     <td style="text-align:center">${taskDateChip({},date)}</td>
-    <td style="text-align:center"><span class="dl-chip">—</span></td>
+    <td style="text-align:center">${regions.some(r=>ohDeadline(r.name))?'<span class="dl-chip">'+OH_DAILY_DEADLINE+'</span>':'<span class="dl-chip">—</span>'}</td>
     <td>${assigned||'—'}</td>
     <td style="text-align:center"><span class="sbadge ${sbc(status)}"><span class="sdot ${sdc(status)}"></span>${status}</span></td>
     <td>${rateBarHtml(pct)}<div style="font-size:10px;color:var(--text3)">${done}/${total} brands complete</div></td>
@@ -8840,8 +8883,12 @@ function buildTrackerContent(key){
   }
   if(t.ohLinked&&!isAOExitedTab&&sh){
     const view=ohView(sh,_activeTrackerSheet);
-    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+
-      (ohMode==='history'?ohHistory(sh,view,ds(now())):buildAOTable(key,_activeTrackerSheet,sh));
+    const deadline=ohDeadline(_activeTrackerSheet);
+    const deadlineHtml=ohMode==='today'&&deadline
+      ?'<p style="padding:0 14px;font-size:12px"><strong>Daily deadline</strong> '+deadline+'</p>':'';
+    const today=ohToday(_activeTrackerSheet);
+    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+deadlineHtml+ohCheckTabs(_activeTrackerSheet,today)+
+      (ohMode==='history'?ohHistory(sh,view,today,_activeTrackerSheet):buildAOTable(key,_activeTrackerSheet,sh));
   }
   return tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
 }
@@ -9302,7 +9349,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   if(!row0||!row0.length)return'<div class="empty-state" style="padding:32px">No data. Upload your Excel file.</div>';
   const isAdmin=CU.isAdmin;
 
-  const nowT=now(),todayStr=ds(nowT);
+  const nowT=view?new Date(ohToday(sheetKey)+'T12:00:00'):now(),todayStr=ds(nowT);
 
   // Week being viewed: 0 = live current week (default, editable as normal); a negative
   // offset (set via the "◀ Prev week" control above the tabs) steps back through past weeks
@@ -9594,7 +9641,8 @@ function buildAOTable(trackerKey,sheetKey,sheet){
     });
     // Date cols
     dateCols.forEach(function(dc){
-      const columns=dc.statuses.map(([id])=>ohColumn(id,dc.colDateStr,[dc.ci,dc.ci+1]));
+      const round=view?ohSelectedRound(sheetKey,dc.colDateStr):0;
+      const columns=dc.statuses.map(([id])=>ohColumn(id,dc.colDateStr,[dc.ci,dc.ci+1],round));
       columns.forEach(function(c,index){
         const isLeft=index===0;
         const bl=isLeft?'border-left:2px solid var(--blue-mid);':'';
@@ -10137,7 +10185,7 @@ function ltExport(key){
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(data),name);
   });
   if(t.ohLinked){
-    const counts=[['Region','Brand','Platform','Date','Order Status','Count','Updated']];
+    const counts=[['Region','Brand','Platform','Date','Order Status','Count','Updated','Check']];
     Object.entries(t.sheets||{}).forEach(([region,sh])=>{
       (sh.rows||[]).forEach((row,ri)=>{
         if(!row?.[0]||String(row[3]||'').toUpperCase()==='TOTAL')return;
@@ -10145,9 +10193,13 @@ function ltExport(key){
           const split=key.indexOf('-');
           const date=key.slice(split+1);
           const platform=ohPlatform(row);
-          const status=ohStatuses(platform,date).find(([id])=>id===key.slice(0,split))
-            ||Object.values(OH_STATUSES).flat().find(([id])=>id===key.slice(0,split));
-          if(status)counts.push([region,row[0],row[1],date,ohStatusLabel(status),entry.value,entry.stamp]);
+          const field=key.slice(0,split);
+          const check=field.match(/^check([23])_(.+)$/);
+          const fieldId=check?check[2]:field;
+          const status=ohStatuses(platform,date).find(([id])=>String(id)===fieldId)
+            ||Object.values(OH_STATUSES).flat().find(([id])=>String(id)===fieldId);
+          const label=ohRounds(region,date).length>1?ohRoundLabel(check?Number(check[1])-1:0):'';
+          if(status)counts.push([region,row[0],row[1],date,ohStatusLabel(status),entry.value,entry.stamp,label]);
         }
       });
     });
