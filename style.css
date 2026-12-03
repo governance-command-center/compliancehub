@@ -719,10 +719,12 @@ button:focus-visible, a:focus-visible {
 @media(max-width:650px){#pg-incidents .inc-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#pg-incidents .inc-ov-grid{grid-template-columns:1fr}}
 
 /* ── Dashboard › Order Status Monitoring (standardised layout) ───────────── */
-.oh-meta{display:flex;align-items:center;gap:6px;margin-top:5px}
+.oh-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px}
 .oh-open{font:600 10px/1 inherit;font-family:inherit;padding:3px 9px;border-radius:20px;border:1px solid var(--border);background:var(--surface,#fff);color:var(--text2);cursor:pointer;transition:all .15s}
 .oh-open:hover{border-color:var(--blue);color:var(--blue)}
-.oh-regs{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.oh-regs{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
+.oh-pills{display:flex;flex-wrap:wrap;gap:2px}
+.oh-vn-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:3px;font-size:10px;color:var(--text2)}
 .oh-reg-head{display:grid;grid-template-columns:26px 1fr auto;align-items:center;gap:8px}
 .oh-reg-name{font-size:10px;font-weight:700;letter-spacing:.04em;color:var(--text2)}
 .oh-reg-bar{height:6px;background:var(--border);border-radius:6px;overflow:hidden}

@@ -2748,12 +2748,47 @@ function ohDashboard(date){
   return {status:status,total:total,done:done,regions:regions,owners:owners};
 }
 
+// Expanded/collapsed state of the per-platform breakdown on the dashboard (kept across live re-renders).
+let ohDashOpen=false;
+function ohToggleDash(){
+  ohDashOpen=!ohDashOpen;
+  try{renderDashboard();}catch(e){}
+}
 function buildOrderHealthDashboardRow(progress,date){
   const {status,total,done,regions,owners}=progress;
   const pct=done===total?100:Math.min(99,Math.round(done/total*100));
   const colOf=function(p){return p>=100?'var(--green)':p>0?'var(--yellow)':'var(--red)';};
-  // Standardised layout: one row per region (label · bar · count) with platform chips beneath.
-  const chips=regions.map(function(r){
+  const barCol=pct>=100?'var(--green)':pct>0?'var(--blue)':'var(--red)';
+  const tipTpl=function(inner){return '<template>'+inner+'</template>';};
+  // Detail lines (platform / VN check counts) – shown in the hover tooltip and in the expanded view.
+  const platLines=function(r){
+    return r.platforms.map(function(p){
+      if(p.roundDone.length===1)return escHtml(p.name)+': <b>'+p.done+'/'+p.total+'</b>';
+      return escHtml(p.name)+': '+p.roundDone.map(function(d,i){return 'C'+(i+1)+' <b>'+d+'/'+p.total+'</b>';}).join(' · ');
+    }).join('<br>');
+  };
+  // 1) Compact region pills – identical look & hover behaviour to the Monthly/Finance report rows.
+  const pills=regions.map(function(r){
+    const col=colOf(r.pct);
+    const dl=ohDeadline(r.name);
+    const tip='<b>'+escHtml(r.name)+'</b>'+(dl?' · due '+dl:' · 3 checks daily')+'<br>'+platLines(r);
+    return '<div style="display:inline-block;margin:2px" tabindex="0" onmouseenter="frShowInlineTip(this)" onmouseleave="frHideCWTip()" onfocus="frShowInlineTip(this)" onblur="frHideCWTip()">'
+      +'<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:20px;background:'+col+'18;border:1px solid '+col+'44;cursor:default">'
+        +'<span style="font-size:10px;font-weight:700;color:'+col+'">'+escHtml(r.name)+'</span>'
+        +'<span style="font-size:10px;color:'+col+'">'+r.done+'/'+r.total+'</span>'
+      +'</div>'+tipTpl(tip)
+    +'</div>';
+  }).join('');
+  // 2) Overall bar line – same markup as the Monthly report rows.
+  const bar='<div style="display:flex;align-items:center;gap:6px;margin-top:5px;margin-bottom:3px">'
+    +'<div style="flex:1;height:5px;background:#e2e8f0;border-radius:3px;overflow:hidden;min-width:60px">'
+      +'<div style="height:100%;width:'+pct+'%;background:'+barCol+';border-radius:3px;transition:width .4s cubic-bezier(.4,0,.2,1)"></div>'
+    +'</div>'
+    +'<span style="font-size:10px;font-weight:800;color:'+barCol+';min-width:34px">'+pct+'%</span>'
+    +'<span style="font-size:10px;color:var(--text3)">'+done+'/'+total+' brands</span>'
+  +'</div>';
+  // 3) Optional full breakdown (the previous detailed view), collapsed by default.
+  const detail=ohDashOpen?'<div class="oh-regs">'+regions.map(function(r){
     const col=colOf(r.pct);
     const deadline=ohDeadline(r.name);
     const plats=r.platforms.map(function(p){
@@ -2761,34 +2796,35 @@ function buildOrderHealthDashboardRow(progress,date){
       if(p.roundDone.length===1){
         return '<span class="oh-plat" style="--c:'+pc+'"><i class="oh-dot"></i>'+escHtml(p.name)+' <b>'+p.done+'/'+p.total+'</b></span>';
       }
-      return '<div><strong>'+escHtml(p.name)+'</strong> '+p.roundDone.map((done,round)=>{
-        const color=colOf(done===p.total?100:done>0?50:0);
-        return '<span class="oh-plat" style="--c:'+color+'"><i class="oh-dot"></i>'+ohRoundLabel(round)+' <b>'+done+'/'+p.total+'</b></span>';
+      return '<div class="oh-vn-row"><strong>'+escHtml(p.name)+'</strong> '+p.roundDone.map(function(d,round){
+        const c=colOf(d===p.total?100:d>0?50:0);
+        return '<span class="oh-plat" style="--c:'+c+'"><i class="oh-dot"></i>'+ohRoundLabel(round)+' <b>'+d+'/'+p.total+'</b></span>';
       }).join(' ')+'</div>';
     }).join('');
     return '<div class="oh-reg" style="--c:'+col+'">'
       +'<div class="oh-reg-head">'
         +'<span class="oh-reg-name">'+escHtml(r.name)+'</span>'
-        +(deadline?'<span>'+deadline+'</span>':'')
         +'<span class="oh-reg-bar"><i style="width:'+r.pct+'%"></i></span>'
-        +'<span class="oh-reg-count">'+r.done+'/'+r.total+'</span>'
+        +'<span class="oh-reg-count">'+r.done+'/'+r.total+(deadline?' · '+deadline:'')+'</span>'
       +'</div>'
       +'<div class="oh-reg-plats">'+plats+'</div>'
     +'</div>';
-  }).join('');
+  }).join('')+'</div>':'';
   const assigned=owners.slice(0,4).map(function(username){
     const name=escHtml(getMN(username));
     return '<span class="av" title="'+name+'" style="width:20px;height:20px;font-size:8px;margin-right:-2px">'+escHtml(ini(getMN(username)))+'</span>';
-  }).join('')+(owners.length>4?' +'+(owners.length-4):'');
+  }).join('')+(owners.length>4?' <span style="font-size:11px;color:var(--text3)">+'+(owners.length-4)+'</span>':'');
   return `<tr>
-    <td><div style="font-weight:600">Order Status Monitoring <span style="font-size:9px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
-      <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button></div>
-      <div class="oh-regs">${chips}</div></td>
-    <td style="text-align:center">${taskDateChip({},date)}</td>
-    <td style="text-align:center">${regions.some(r=>ohDeadline(r.name))?'<span class="dl-chip">'+OH_DAILY_DEADLINE+'</span>':'<span class="dl-chip">—</span>'}</td>
-    <td>${assigned||'—'}</td>
-    <td style="text-align:center"><span class="sbadge ${sbc(status)}"><span class="sdot ${sdc(status)}"></span>${status}</span></td>
-    <td>${rateBarHtml(pct)}<div style="font-size:10px;color:var(--text3)">${done}/${total} brands complete</div></td>
+    <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
+      <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button><button type="button" class="oh-open" onclick="ohToggleDash()" aria-expanded="${ohDashOpen}">${ohDashOpen?'Hide details':'Details'}</button></div>
+      ${bar}
+      <div class="oh-pills">${pills}</div>
+      ${detail}</td>
+    <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
+    <td style="width:13%;text-align:center">${regions.some(r=>ohDeadline(r.name))?'<span class="dl-chip">'+OH_DAILY_DEADLINE+'</span>':'<span class="dl-chip">—</span>'}</td>
+    <td style="width:18%">${assigned||'—'}</td>
+    <td style="width:12%;text-align:center"><span class="sbadge ${sbc(status)}" style="cursor:default"><span class="sdot ${sdc(status)}"></span>${status}</span></td>
+    <td style="width:16%">${rateBarHtml(pct)}<div style="font-size:10px;color:var(--text3)">${done}/${total} brands complete</div></td>
   </tr>`;
 }
 function dashTaskTableHead(){
