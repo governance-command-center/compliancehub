@@ -1,12 +1,12 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /leaveHandoverPilot/goldie {
-      function goldie() {
-        return request.auth != null && request.auth.uid == 'E9kaMW14IUc0W4x5xm7VIBgVA1Q2';
+    match /leaveHandoverPilot/vhino {
+      function submitter() {
+        return request.auth != null && request.auth.uid == 'NTkj9JuNqiVxUJFl9LCN1mGlrLI3';
       }
-      function merry() {
-        return request.auth != null && request.auth.uid == 'BqQCHudN5ucWmlbiCZXzuk8d6F52';
+      function reviewer() {
+        return request.auth != null && request.auth.uid == 'aXTgp99LXaQX4ycrN8QWsG68v1e2';
       }
       function validSubmission() {
         let d = request.resource.data;
@@ -20,11 +20,11 @@ service cloud.firestore {
           && d.revision is string && d.revision.size() == 36
           && d.submittedAt == request.time;
       }
-      allow get: if goldie() || merry();
-      allow create: if goldie() && validSubmission();
-      allow update: if (goldie() && validSubmission()
+      allow get: if submitter() || reviewer();
+      allow create: if submitter() && validSubmission();
+      allow update: if (submitter() && validSubmission()
           && request.resource.data.revision != resource.data.revision)
-        || (merry()
+        || (reviewer()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acknowledgedRevision', 'acknowledgedAt'])
           && request.resource.data.acknowledgedRevision == resource.data.revision
           && request.resource.data.acknowledgedAt == request.time
