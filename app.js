@@ -1945,8 +1945,64 @@ function dashNavDate(delta){
   viewDate=d;
   rerender();
 }
+const HUB_TOOLS=[
+  {id:'trackory',name:'Trackory Checklists',url:'https://governance-command-center.github.io/Checklist/',everyone:true},
+  {id:'newsletter',name:'Merchandising Newsletter',url:'https://governance-command-center.github.io/newsletter/'}
+];
+
+function visibleHubTools(user,members){
+  if(!user)return [];
+  const member=members.find(item=>item.username===user.username);
+  return HUB_TOOLS.filter(tool=>user.isAdmin||tool.everyone||
+    (member?.approved&&member.active!==false&&member.toolLinks?.[tool.id]===true));
+}
+
+function renderTools(){
+  const page=document.getElementById('pg-tools');
+  const links=visibleHubTools(CU,D.members).map(tool=>
+    '<li style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)">'+
+    '<strong>'+escHtml(tool.name)+'</strong><a class="btn sm" style="text-decoration:none" href="'+escHtml(tool.url)+
+    '" target="_blank" rel="noopener noreferrer" aria-label="Open '+escHtml(tool.name)+' in a new tab">Open ↗</a></li>').join('');
+  const members=D.members.filter(member=>member.approved&&member.active!==false)
+    .sort((a,b)=>String(a.name||a.username).localeCompare(String(b.name||b.username)));
+  const settings=CU.isAdmin?HUB_TOOLS.filter(tool=>!tool.everyone).map(tool=>
+    '<h3 style="margin:20px 0 8px">'+escHtml(tool.name)+' visibility</h3>'+
+    '<p style="color:var(--text3);margin-bottom:8px">Select members who should see this link in GovernanceHub.</p>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">'+
+    members.map(member=>'<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-tool="'+
+      escHtml(tool.id)+'" data-member="'+escHtml(member.username)+'" onchange="saveToolVisibility(this)"'+
+      (member.toolLinks?.[tool.id]===true?' checked':'')+'> '+escHtml(member.name||member.username)+'</label>').join('')+'</div>').join(''):'';
+  page.innerHTML='<div class="page-header"><div class="page-title">Tools</div></div>'+
+    '<div style="max-width:760px"><ul style="list-style:none;margin:0;padding:0">'+links+'</ul>'+settings+'</div>';
+}
+
+async function saveToolVisibility(input){
+  if(!CU?.isAdmin)return;
+  const {tool,member}=input.dataset;
+  if(!HUB_TOOLS.some(item=>item.id===tool&&!item.everyone))return;
+  const visible=input.checked;
+  input.disabled=true;
+  try{
+    const members=await fbGet('members')||{};
+    const match=Object.entries(members).find(([,record])=>record?.username===member&&record.approved&&record.active!==false);
+    if(!match)throw new Error('Member is unavailable');
+    const result=await fbRef('members/'+match[0]).transaction(record=>{
+      if(record?.username!==member||!record.approved||record.active===false)return;
+      return {...record,toolLinks:{...record.toolLinks,[tool]:visible}};
+    });
+    if(!result.committed)throw new Error('Member changed');
+    toast(visible?'Tool link shown':'Tool link hidden');
+  }catch{
+    input.checked=!visible;
+    toast('Could not save tool visibility');
+  }finally{
+    input.disabled=false;
+  }
+}
+
 function rerender(){
   if(_curPage==='dashboard')renderDashboard();
+  else if(_curPage==='tools')renderTools();
   else if(_curPage==='tasks')renderTasks();
   else if(_curPage==='members')renderMembers();
   else if(_curPage==='my-tasks')renderMyTasks();
@@ -1966,7 +2022,7 @@ function rerender(){
 function showPage(p){
   if(p==='system-health'&&(!CU||!CU.isAdmin)){toast('Admin only');return;}
   _curPage=p;
-  ['dashboard','tasks','members','reports','incident-analytics','incidents','calendar','my-tasks','live-trackers','tod','audit','leaves','workspace','notes','bulletin','system-health'].forEach(pg=>{
+  ['dashboard','tools','tasks','members','reports','incident-analytics','incidents','calendar','my-tasks','live-trackers','tod','audit','leaves','workspace','notes','bulletin','system-health'].forEach(pg=>{
     const el=document.getElementById('pg-'+pg);
     if(el){
       if(pg===p){
@@ -3035,7 +3091,6 @@ function renderDashboard(){
   document.getElementById('pg-dashboard').innerHTML=`
     <div class="page-header">
       <div class="page-title">${ds(viewDate)===ds(now())?'Dashboard — Today':'Dashboard — '+fmtD(viewDate)}</div>
-      <a class="btn sm" href="https://governance-command-center.github.io/Checklist/" target="_blank" rel="noopener noreferrer" aria-label="Trackory Checklists (opens in a new tab)" style="text-decoration:none">Trackory Checklists</a>
       <div class="date-nav">
         <button class="nav-arrow" onclick="dashNavDate(-1)" title="Previous day">&#8592;</button>
         ${dateSel(viewDate)}
@@ -13437,6 +13492,7 @@ function buildNav(){
       +'</div>';
   }
 
+  html+='<div class="sidebar-section">'+sItem('tools',ICONS.workspace,'Tools',0)+'</div>';
   sn.innerHTML=html;
 
   // Restore active state
