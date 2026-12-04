@@ -1180,7 +1180,7 @@ async function doLogin(){
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){closeLeavePilot();if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
   if(!CU||CU.mustChangePassword)return;
@@ -3084,6 +3084,150 @@ function buildDashboardLeaveSummary(){
   </div>`;
 }
 
+const LV_PILOT_SUBMITTER={email:'vhino.santos@compliance.example',uid:'NTkj9JuNqiVxUJFl9LCN1mGlrLI3'};
+const LV_PILOT_ADMIN_UID='aXTgp99LXaQX4ycrN8QWsG68v1e2';
+let lvPilotSession=null;
+let lvPilotGeneration=0;
+
+function renderLeavePilot(date){
+  if(!CU.isAdmin)return '';
+  const session=lvPilotSession;
+  const isSubmitter=session?.uid===LV_PILOT_SUBMITTER.uid;
+  const row=session?.row;
+  const acknowledged=!!row&&row.acknowledgedRevision===row.revision;
+  const safe=(value)=>escHtml(value||'').replace(/<br>/g,'\n');
+  if(!session){
+    return `<section class="panel"><h3>Leave handover pilot</h3>
+      <form onsubmit="connectLeavePilot(event)"><label class="flabel">Firebase pilot password
+        <input class="finput nb" type="password" name="password" autocomplete="off"></label>
+        <button class="btn sm primary">Open as Vhino</button>
+      <button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>
+      <p id="lv-pilot-message" role="status"></p>
+      </form></section>`;
+  }
+  return `<section class="panel"><h3>Leave handover pilot</h3>
+    ${session.error?`<p role="status">${escHtml(session.error)}</p>`:
+      row?`<p><strong>Vhino → Admin · ${safe(row.date)}</strong> · ${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</p>
+        <p><strong>Stores and regions</strong><br>${escHtml(row.stores)}</p>
+        <p><strong>${acknowledged&&date===row.date?'Coverage due':'Tasks and deadlines'}</strong><br>${escHtml(row.tasks)}</p>
+        ${row.notes?`<p><strong>Open issues and supporting links</strong><br>${escHtml(row.notes)}</p>`:''}
+        <p>Calendar invite ${row.calendarSent?'sent':'pending'}</p>`:'<p>No handover submitted yet.</p>'}
+    ${isSubmitter&&!session.error&&!session.loading?`<form onsubmit="submitLeavePilot(event)">
+      <label class="flabel">Leave date<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
+      <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" maxlength="1000" required>${safe(row?.stores)}</textarea></label>
+      <label class="flabel">Tasks and deadlines<textarea class="finput nb" name="tasks" maxlength="4000" required>${safe(row?.tasks)}</textarea></label>
+      <label class="flabel">Open issues and supporting links<textarea class="finput nb" name="notes" maxlength="4000">${safe(row?.notes)}</textarea></label>
+      <label><input type="checkbox" name="calendarSent" ${row?.calendarSent?'checked':''}> Calendar invite sent</label>
+      <button class="btn sm primary">${row?'Update handover':'Submit handover'}</button>
+    </form>`:''}
+    ${session.uid===LV_PILOT_ADMIN_UID&&row&&!acknowledged?`<button class="btn sm primary" onclick="acknowledgeLeavePilot()">Acknowledge handover</button>`:''}
+    <button class="btn sm" onclick="closeLeavePilot();renderDashboard()">Close pilot</button>
+  </section>`;
+}
+
+async function connectLeavePilot(event,asAdmin=false){
+  event.preventDefault();
+  const form=asAdmin?event.currentTarget.form:event.currentTarget;
+  const message=form.querySelector('[role=status]');
+  const buttons=Array.from(form.querySelectorAll('button'));
+  if(!CU.isAdmin||buttons.some(button=>button.disabled))return;
+  const password=form.elements.password.value;
+  if(!asAdmin&&!password){message.textContent='Enter the Vhino pilot password.';return;}
+  form.elements.password.value='';
+  buttons.forEach(button=>button.disabled=true);
+  const generation=++lvPilotGeneration;
+  let auth;
+  try{
+    for(const [service,script] of [['auth','firebase-auth-compat.js'],['firestore','firebase-firestore-compat.js']]){
+      if(firebase[service])continue;
+      await new Promise((resolve,reject)=>{
+        const element=document.createElement('script');
+        element.src='https://www.gstatic.com/firebasejs/10.12.2/'+script;
+        element.onload=resolve;
+        element.onerror=reject;
+        document.head.appendChild(element);
+      });
+    }
+    if(generation!==lvPilotGeneration)return;
+    const app=asAdmin?firebase.app():(firebase.apps.find(item=>item.name==='leave-pilot')||
+      firebase.initializeApp(firebase.app().options,'leave-pilot'));
+    let user;
+    if(asAdmin){
+      user=app.auth().currentUser;
+    }else{
+      auth=app.auth();
+      await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+      ({user}=await auth.signInWithEmailAndPassword(LV_PILOT_SUBMITTER.email,password));
+    }
+    const expectedUid=asAdmin?LV_PILOT_ADMIN_UID:LV_PILOT_SUBMITTER.uid;
+    if(generation!==lvPilotGeneration||user?.uid!==expectedUid){
+      if(auth)await auth.signOut();
+      if(generation===lvPilotGeneration)message.textContent='The sign-in does not match the pilot account.';
+      return;
+    }
+    const ref=app.firestore().doc('leaveHandoverPilot/vhino');
+    const session={auth,uid:user.uid,ref,row:null,loading:true};
+    lvPilotSession=session;
+    session.unsubscribe=ref.onSnapshot(snap=>{
+      if(lvPilotSession!==session)return;
+      session.row=snap.data()||null;
+      session.loading=false;
+      if(_curPage==='dashboard')renderDashboard();
+    },error=>{
+      if(lvPilotSession!==session)return;
+      session.loading=false;
+      session.error=error.code==='permission-denied'?'Firestore denied access to this pilot handover.':'Could not load the pilot handover.';
+      if(_curPage==='dashboard')renderDashboard();
+    });
+    if(_curPage==='dashboard')renderDashboard();
+  }catch(error){
+    if(auth&&generation===lvPilotGeneration)await auth.signOut().catch(()=>{});
+    if(generation===lvPilotGeneration)message.textContent='Could not sign in to the pilot. Check the password and try again.';
+  }finally{buttons.forEach(button=>button.disabled=false);}
+}
+
+function closeLeavePilot(){
+  lvPilotGeneration++;
+  const session=lvPilotSession;
+  lvPilotSession=null;
+  session?.unsubscribe?.();
+  session?.auth?.signOut().catch(()=>{});
+}
+
+async function submitLeavePilot(event){
+  event.preventDefault();
+  const session=lvPilotSession;
+  if(!CU.isAdmin||session?.uid!==LV_PILOT_SUBMITTER.uid)return;
+  const fields=new FormData(event.currentTarget);
+  const stores=fields.get('stores').trim(),tasks=fields.get('tasks').trim();
+  if(!stores||!tasks){toast('Enter the covered stores and tasks');return;}
+  const revision=session.row?.revision;
+  try{
+    await session.ref.firestore.runTransaction(async transaction=>{
+      const latest=(await transaction.get(session.ref)).data();
+      if(latest?.revision!==revision)throw Error('Handover changed');
+      transaction.set(session.ref,{
+        stores,tasks,date:fields.get('date'),notes:fields.get('notes').trim(),
+        calendarSent:fields.has('calendarSent'),revision:crypto.randomUUID(),
+        submittedAt:firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast('Pilot handover submitted');
+  }catch(error){toast('Could not submit. Reopen the pilot and try again.');}
+}
+
+async function acknowledgeLeavePilot(){
+  const session=lvPilotSession;
+  if(!CU.isAdmin||session?.uid!==LV_PILOT_ADMIN_UID||!session.row)return;
+  try{
+    await session.ref.update({
+      acknowledgedRevision:session.row.revision,
+      acknowledgedAt:firebase.firestore.FieldValue.serverTimestamp()
+    });
+    toast('Pilot handover acknowledged');
+  }catch(error){toast('Could not acknowledge. Review the current handover and try again.');}
+}
+
 function renderDashboard(){
   const date=ds(viewDate);
   // When looking at today, run the (idempotent) overdue sweep first so a task whose deadline just
@@ -3233,6 +3377,7 @@ function renderDashboard(){
     ${buildDashboardResponseStatus()}
     ${adminPersonalSec}
     ${memberPersonalSec}
+    ${renderLeavePilot(date)}
     ${buildDashboardLeaveSummary()}
     ${buildDashboardNonCompliance()}
     ${buildActivityFeed()}`;
