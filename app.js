@@ -3035,6 +3035,7 @@ function renderDashboard(){
   document.getElementById('pg-dashboard').innerHTML=`
     <div class="page-header">
       <div class="page-title">${ds(viewDate)===ds(now())?'Dashboard — Today':'Dashboard — '+fmtD(viewDate)}</div>
+      <a class="btn sm" href="https://governance-command-center.github.io/Checklist/" target="_blank" rel="noopener noreferrer" aria-label="Trackory Checklists (opens in a new tab)" style="text-decoration:none">Trackory Checklists</a>
       <div class="date-nav">
         <button class="nav-arrow" onclick="dashNavDate(-1)" title="Previous day">&#8592;</button>
         ${dateSel(viewDate)}
