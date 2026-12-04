@@ -1180,10 +1180,11 @@ async function doLogin(){
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){closeLeavePilot();if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){closeLeavePilot();lvDashboardListener?.();lvDashboardListener=null;lvDashboardHandover=null;if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
   if(!CU||CU.mustChangePassword)return;
+  if(CU.isAdmin)lvWatchDashboardCoverage();
   document.getElementById('loading-screen').style.display='none';
   document.getElementById('auth-screen').style.display='none';
   document.getElementById('app').style.display='flex';
@@ -3091,17 +3092,18 @@ let lvPilotGeneration=0;
 
 function lvPilotTaskEntries(value){
   return (value||'').split('\n').filter(line=>line.trim()).map(line=>{
-    const [task,deadline='',store='']=line.split('\t');
-    return {task,deadline,store};
+    const [task,deadline='',store='',dueDate='']=line.split('\t');
+    return {task,deadline,store,dueDate};
   });
 }
 
-function lvPilotTaskRow({task='',deadline='',store=''}={}){
+function lvPilotTaskRow({task='',deadline='',store='',dueDate=''}={}){
   const attr=value=>escHtml(value).replace(/<br>/g,' ');
   return `<div class="fg" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)) auto;gap:8px" data-handover-task>
     <label class="flabel">Task<input class="finput nb" name="task" value="${attr(task)}" placeholder="Order status monitoring" maxlength="250" required></label>
     <label class="flabel">Store or scope<input class="finput nb" name="taskStore" value="${attr(store)}" placeholder="Chloe SG or all stores" maxlength="150"></label>
     <label class="flabel">Deadline and time zone<input class="finput nb" name="taskDeadline" value="${attr(deadline)}" placeholder="11:00 AM SGT" maxlength="100"></label>
+    <label class="flabel">One-time due date<input class="finput nb" type="date" name="taskDueDate" value="${attr(dueDate)}"></label>
     <button type="button" class="btn sm" style="align-self:end" onclick="removeLeavePilotTask(this)">Remove</button>
   </div>`;
 }
@@ -3141,20 +3143,22 @@ function renderLeavePilot(date){
       <div><h4>Calendar invite</h4><div>${row.calendarSent?'Sent':'Pending'}</div></div>
     </div>
     <h4>${acknowledged&&date===row.date?'Coverage due':'Coverage tasks'}</h4>
-    <div class="tbl-wrap"><table><thead><tr><th>Task</th><th>Store or scope</th><th>Deadline</th></tr></thead><tbody>
-      ${tasks.map(({task,store,deadline})=>`<tr><td>${escHtml(task)}</td><td>${escHtml(store||'—')}</td><td>${escHtml(deadline||'—')}</td></tr>`).join('')}
+    <div class="tbl-wrap"><table><thead><tr><th>Task</th><th>Store or scope</th><th>Deadline</th><th>Repeats</th></tr></thead><tbody>
+      ${tasks.map(({task,store,deadline,dueDate})=>`<tr><td>${escHtml(task)}</td><td>${escHtml(store||'—')}</td><td>${escHtml(deadline||'—')}</td><td>${escHtml(dueDate||'Daily')}</td></tr>`).join('')}
     </tbody></table></div>
     <h4>Open issues and supporting links</h4><p>${escHtml(row.notes||'None recorded')}</p>`:'<p>No handover submitted yet.</p>';
   return `<section class="panel" style="max-width:940px">
     <h3>${editing?(row?'Edit handover':'Create handover'):'Leave handover'}</h3>
-    <p>Vhino → Admin${row?` · ${safe(row.date)} · <strong>${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</strong>`:''}</p>
+    <p>Vhino → Admin${row?` · ${safe(row.date)}${row.endDate&&row.endDate!==row.date?' to '+safe(row.endDate):''} · <strong>${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</strong>`:''}</p>
     ${session.error?`<p role="status">${escHtml(session.error)}</p>`:session.loading?'<p role="status">Loading handover…</p>':editing?`
       <form onsubmit="submitLeavePilot(event)">
         <div class="fg fg2">
-          <label class="flabel">Leave date<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
+          <label class="flabel">Leave starts<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
+          <label class="flabel">Leave ends<input class="finput nb" type="date" name="endDate" value="${safe(row?.endDate||row?.date||date)}" required></label>
           <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" maxlength="1000" placeholder="One store per line" required>${safe(row?.stores)}</textarea></label>
         </div>
         <h4>Coverage tasks</h4>
+        <p>Leave the one-time due date blank for a task that repeats every day of the leave.</p>
         <div id="lv-pilot-tasks">${(tasks.length?tasks:[{}]).map(lvPilotTaskRow).join('')}</div>
         <button type="button" class="btn sm" onclick="document.getElementById('lv-pilot-tasks').insertAdjacentHTML('beforeend',lvPilotTaskRow())">Add task</button>
         <label class="flabel" style="display:block;margin-top:14px">Open issues and supporting links
@@ -3186,16 +3190,7 @@ async function connectLeavePilot(event,asAdmin=false){
   const generation=++lvPilotGeneration;
   let auth;
   try{
-    for(const [service,script] of [['auth','firebase-auth-compat.js'],['firestore','firebase-firestore-compat.js']]){
-      if(firebase[service])continue;
-      await new Promise((resolve,reject)=>{
-        const element=document.createElement('script');
-        element.src='https://www.gstatic.com/firebasejs/10.12.2/'+script;
-        element.onload=resolve;
-        element.onerror=reject;
-        document.head.appendChild(element);
-      });
-    }
+    await lvLoadFirestore();
     if(generation!==lvPilotGeneration)return;
     const app=asAdmin?firebase.app():(firebase.apps.find(item=>item.name==='leave-pilot')||
       firebase.initializeApp(firebase.app().options,'leave-pilot'));
@@ -3250,7 +3245,12 @@ async function submitLeavePilot(event){
   const stores=fields.get('stores').trim();
   const clean=value=>value.replace(/[\t\r\n]/g,' ').trim();
   const taskNames=fields.getAll('task'),deadlines=fields.getAll('taskDeadline'),scopes=fields.getAll('taskStore');
-  const tasks=taskNames.map((task,index)=>[task,deadlines[index],scopes[index]].map(clean).join('\t')).join('\n');
+  const dueDates=fields.getAll('taskDueDate'),date=fields.get('date'),endDate=fields.get('endDate');
+  if(endDate<date||dueDates.some(due=>due&&(due<date||due>endDate))){
+    toast('Check that the end date and one-time tasks fall within the leave dates');
+    return;
+  }
+  const tasks=taskNames.map((task,index)=>[task,deadlines[index],scopes[index],dueDates[index]].map(clean).join('\t')).join('\n');
   if(taskNames.some(task=>!clean(task))||tasks.length>4000){toast('Enter each task name and keep the task list under 4,000 characters');return;}
   if(!stores||!tasks){toast('Enter the covered stores and tasks');return;}
   const revision=session.row?.revision;
@@ -3259,7 +3259,7 @@ async function submitLeavePilot(event){
       const latest=(await transaction.get(session.ref)).data();
       if(latest?.revision!==revision)throw Error('Handover changed');
       transaction.set(session.ref,{
-        stores,tasks,date:fields.get('date'),notes:fields.get('notes').trim(),
+        stores,tasks,date,...(endDate!==date?{endDate}:{}),notes:fields.get('notes').trim(),
         calendarSent:fields.has('calendarSent'),revision:crypto.randomUUID(),
         submittedAt:firebase.firestore.FieldValue.serverTimestamp()
       });
@@ -3280,6 +3280,69 @@ async function acknowledgeLeavePilot(){
     });
     toast('Pilot handover acknowledged');
   }catch(error){toast('Could not acknowledge. Review the current handover and try again.');}
+}
+
+let lvDashboardHandover=null;
+let lvDashboardListener=null;
+let lvFirestoreLoading=null;
+
+function lvLoadFirestore(){
+  if(firebase.firestore)return Promise.resolve();
+  if(!lvFirestoreLoading){
+    lvFirestoreLoading=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js';
+      script.onload=resolve;
+      script.onerror=reject;
+      document.head.appendChild(script);
+    }).catch(error=>{
+      lvFirestoreLoading=null;
+      throw error;
+    });
+  }
+  return lvFirestoreLoading;
+}
+
+async function lvWatchDashboardCoverage(){
+  if(!CU?.isAdmin||firebase.auth().currentUser?.uid!==LV_PILOT_ADMIN_UID)return;
+  const owner=CU;
+  try{
+    await lvLoadFirestore();
+    if(CU!==owner||lvDashboardListener)return;
+    lvDashboardListener=firebase.firestore().doc('leaveHandoverPilot/vhino').onSnapshot(snapshot=>{
+      if(CU!==owner)return;
+      lvDashboardHandover=snapshot.data()||null;
+      if(_curPage==='dashboard')renderDashboard();
+    },()=>{
+      if(CU!==owner)return;
+      lvDashboardHandover=null;
+      lvDashboardListener=null;
+      if(_curPage==='dashboard')renderDashboard();
+    });
+  }catch(error){
+    // A failed pilot load must leave the rest of the dashboard usable.
+  }
+}
+
+function lvDashboardTasks(row,date){
+  if(!row||date<row.date||date>(row.endDate||row.date))return [];
+  return lvPilotTaskEntries(row.tasks).filter(task=>!task.dueDate||task.dueDate===date);
+}
+
+function lvRenderDashboardCoverage(date){
+  const row=lvDashboardHandover;
+  if(!CU.isAdmin||!row)return '';
+  const pending=row.acknowledgedRevision!==row.revision;
+  const tasks=lvDashboardTasks(row,date);
+  if(!tasks.length&&!(pending&&date<= (row.endDate||row.date)))return '';
+  return `<section class="panel" style="margin-bottom:14px"><h3>Leave coverage</h3>
+    <p>Covering for Vhino · ${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` to ${escHtml(row.endDate)}`:''}
+    ${pending?' · <strong>Awaiting acknowledgment</strong>':''}</p>
+    ${tasks.length?`<div class="tbl-wrap"><table><thead><tr><th>Task</th><th>Store or scope</th><th>Deadline</th></tr></thead><tbody>
+    ${tasks.map(({task,store,deadline})=>`<tr><td>${escHtml(task)}</td><td>${escHtml(store||'—')}</td><td>${escHtml(deadline||'—')}</td></tr>`).join('')}
+    </tbody></table></div>`:''}
+    <button class="btn sm" onclick="_lvTab='handover';showPage('leaves')">View handover</button>
+  </section>`;
 }
 
 function renderDashboard(){
@@ -3423,6 +3486,7 @@ function renderDashboard(){
     </div>
     ${escBanner}${extHtml}
     ${quarterReminderBanner}
+    ${lvRenderDashboardCoverage(date)}
     ${metricsHTML(metrics)}
     ${pendingSec}
     ${buildDashboardOngoing(byS,date)}
