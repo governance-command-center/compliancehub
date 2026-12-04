@@ -1283,6 +1283,7 @@ function startApp(){
   // the next — instead of vanishing the instant the last cell is filled. See frRecordCompletions().
   fbListen('frCompletions',v=>{D.frCompletions=v||{};if(_curPage==='dashboard')renderDashboard();if(_curPage==='my-tasks')renderMyTasks();});
   fbListen('trackers',v=>{D.trackers=v||{};
+    if(D.trackers[OH_KEY]?.ohLinked)D.trackers[OH_KEY]=ohWithIndonesia(D.trackers[OH_KEY]);
     // A tracker edit may have just pushed a cycle to 100% — stamp its completion date now.
     frRecordCompletions();
     // Only re-render live trackers if user is not currently editing an AO cell
@@ -2339,7 +2340,7 @@ function buildDashboardTaskRows(list, date){
 // "To Handover", and its regions are MY / PH / SG / TH / VN. Dashboard progress is derived from the
 // cells people fill in (a brand counts as tracked once either column has a value, 0 included).
 const OH_KEY='orderhealth';
-const OH_REGIONS=['MY','PH','SG','TH','VN'];
+const OH_REGIONS=['MY','PH','SG','TH','VN','ID'];
 const OH_DAILY_DEADLINE='11:00 AM SGT';
 const OH_VN_START='2026-12-02';
 const OH_VN_DEADLINES=['12:30 PM','3:30 PM','7:30 PM'];
@@ -2694,6 +2695,15 @@ function ohSeedRows(aoSheet,withTotal){
   return out;
 }
 
+// Existing trackers expose Indonesia immediately. Keep any saved rows and headers.
+function ohWithIndonesia(tracker){
+  const sheets=tracker.sheets||{};
+  const id=sheets.ID;
+  if(id?.row0&&id?.headerRows)return tracker;
+  const headers=['Brand','Platform','CDM','Team Lead'];
+  return {...tracker,sheets:{...sheets,ID:{row0:headers,headerRows:[headers],rows:ohSeedRows(null,true),...id}}};
+}
+
 // Admin: create the tracker (fixed key, so it can never be duplicated) and seed brands from the AO tracker.
 async function ohSetupTracker(){
   if(!CU.isAdmin){toast('Admin only.');return;}
@@ -2796,7 +2806,7 @@ function ohParseAllocations(grid,members){
 
 function ohApplyAllocations(tracker,allocations){
   const key=row=>JSON.stringify([row[0],row[1]].map(value=>String(value??'').trim().replace(/\s+/g,' ').toLowerCase()));
-  const sheets={...tracker.sheets};
+  const sheets={...ohWithIndonesia(tracker).sheets};
   let added=0;
   for(const region of OH_REGIONS){
     const incoming=allocations.filter(item=>item.region===region);
