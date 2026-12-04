@@ -1957,23 +1957,46 @@ function visibleHubTools(user,members){
     (member?.approved&&member.active!==false&&member.toolLinks?.[tool.id]===true));
 }
 
+let expandedToolVisibility='';
+
+function toggleToolVisibility(button){
+  if(!CU?.isAdmin)return;
+  const tool=button.dataset.tool;
+  expandedToolVisibility=expandedToolVisibility===tool?'':tool;
+  const page=document.getElementById('pg-tools');
+  page.querySelectorAll('[data-visibility-toggle]').forEach(toggle=>{
+    const expanded=toggle.dataset.tool===expandedToolVisibility;
+    toggle.setAttribute('aria-expanded',String(expanded));
+    document.getElementById(toggle.getAttribute('aria-controls')).hidden=!expanded;
+  });
+}
+
 function renderTools(){
   const page=document.getElementById('pg-tools');
-  const links=visibleHubTools(CU,D.members).map(tool=>
-    '<li style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)">'+
-    '<strong>'+escHtml(tool.name)+'</strong><a class="btn sm" style="text-decoration:none" href="'+escHtml(tool.url)+
-    '" target="_blank" rel="noopener noreferrer" aria-label="Open '+escHtml(tool.name)+' in a new tab">Open ↗</a></li>').join('');
-  const members=D.members.filter(member=>member.approved&&member.active!==false)
-    .sort((a,b)=>String(a.name||a.username).localeCompare(String(b.name||b.username)));
-  const settings=CU.isAdmin?HUB_TOOLS.filter(tool=>!tool.everyone).map(tool=>
-    '<h3 style="margin:20px 0 8px">'+escHtml(tool.name)+' visibility</h3>'+
-    '<p style="color:var(--text3);margin-bottom:8px">Select members who should see this link in GovernanceHub.</p>'+
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">'+
-    members.map(member=>'<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-tool="'+
-      escHtml(tool.id)+'" data-member="'+escHtml(member.username)+'" onchange="saveToolVisibility(this)"'+
-      (member.toolLinks?.[tool.id]===true?' checked':'')+'> '+escHtml(member.name||member.username)+'</label>').join('')+'</div>').join(''):'';
+  const members=CU.isAdmin?D.members.filter(member=>member.approved&&member.active!==false)
+    .sort((a,b)=>String(a.name||a.username).localeCompare(String(b.name||b.username))):[];
+  const links=visibleHubTools(CU,D.members).map(tool=>{
+    const panelId='tool-visibility-'+tool.id;
+    const expanded=expandedToolVisibility===tool.id;
+    const visibilityButton=CU.isAdmin?'<button type="button" class="btn sm" data-visibility-toggle data-tool="'+tool.id+
+      '" aria-controls="'+panelId+'" aria-expanded="'+expanded+'" onclick="toggleToolVisibility(this)">Visibility</button>':'';
+    const openLink='<a class="btn sm" style="text-decoration:none" href="'+escHtml(tool.url)+
+      '" target="_blank" rel="noopener noreferrer" aria-label="Open '+escHtml(tool.name)+' in a new tab">Open ↗</a>';
+    const settings=CU.isAdmin?'<div id="'+panelId+'" style="padding:0 0 14px"'+(expanded?'':' hidden')+'>'+
+      (tool.everyone?'<p style="color:var(--text3)">Visible to everyone in GovernanceHub.</p>':
+        '<p style="color:var(--text3);margin-bottom:8px">Select members who should see this link in GovernanceHub.</p>'+
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">'+
+        members.map(member=>'<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-tool="'+
+          tool.id+'" data-member="'+escHtml(member.username)+'" onchange="saveToolVisibility(this)"'+
+          (member.toolLinks?.[tool.id]===true?' checked':'')+'> '+escHtml(member.name||member.username)+'</label>').join('')+'</div>')+
+      '</div>':'';
+    return '<li style="border-bottom:1px solid var(--border)">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0">'+
+      '<strong>'+escHtml(tool.name)+'</strong><div style="display:flex;gap:8px;align-items:center">'+
+      visibilityButton+openLink+'</div></div>'+settings+'</li>';
+  }).join('');
   page.innerHTML='<div class="page-header"><div class="page-title">Tools</div></div>'+
-    '<div style="max-width:760px"><ul style="list-style:none;margin:0;padding:0">'+links+'</ul>'+settings+'</div>';
+    '<div style="max-width:760px"><ul style="list-style:none;margin:0;padding:0">'+links+'</ul></div>';
 }
 
 async function saveToolVisibility(input){
