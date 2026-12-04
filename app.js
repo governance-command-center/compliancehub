@@ -3016,7 +3016,7 @@ function dashTaskTableHead(){
 }
 function buildDashboardOngoing(byS,date){
   const list=byS.Ongoing||[];if(!list.length)return'';
-  return `<div class="section-hdr sh-yellow">Ongoing <span style="opacity:.7">(${list.length})</span></div><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
+  return `<h3 style="font-size:16px;margin:16px 0 8px">In progress <span style="color:var(--text3);font-weight:500">(${list.length})</span></h3><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
 }
 function buildDashboardCompleted(byS,date){
   const list=byS.Done||[];if(!list.length)return'';
@@ -3367,6 +3367,39 @@ function lvRenderDashboardCoverage(date){
   </section>`;
 }
 
+function dashboardOverview(metrics,date){
+  const counts=[
+    ['Completed',metrics.taskDone,'var(--green)'],
+    ['Ongoing',metrics.taskOngoing,'var(--blue)'],
+    ['Pending',metrics.taskPending,'var(--orange)'],
+    ['Carried over',metrics.carriedCount,'var(--text2)']
+  ];
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;margin-bottom:18px">
+    <section class="panel" style="margin:0">
+      <h3 style="font-size:14px;margin:0 0 6px">Completion rate</h3>
+      <strong style="font-size:32px;line-height:1.15">${metrics.pct}%</strong>
+      <div style="font-size:12px;color:var(--text2);margin:4px 0 10px">${metrics.doneAssignments} of ${metrics.totalAssignments} assignments completed</div>
+      <div class="prog-bar" role="progressbar" aria-label="Assignment completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${metrics.pct}"><div class="prog-fill" style="width:${metrics.pct}%"></div></div>
+    </section>
+    <section class="panel" style="margin:0">
+      <h3 style="font-size:14px;margin:0 0 12px">${date===ds(now())?'Today’s tasks':'Tasks for '+fmtD(viewDate)}</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px">
+        ${counts.map(([label,count,color])=>`<div style="border-left:2px solid ${color};padding-left:9px"><div style="font-size:12px;color:var(--text2)">${label}</div><strong style="font-size:23px">${count}</strong></div>`).join('')}
+      </div>
+      <div style="font-size:11px;color:var(--text3);margin-top:10px">${metrics.taskTotal} tasks in view${metrics.carriedCount?` · Oldest carry-over: ${metrics.maxAgeDays} day${metrics.maxAgeDays===1?'':'s'}`:''}</div>
+    </section>
+  </div>`;
+}
+
+function dashboardDetails(id,label,content){
+  if(!content)return '';
+  const open=document.getElementById(id)?.open;
+  return `<details id="${id}" class="panel" style="margin-bottom:14px" ${open?'open':''}>
+    <summary style="cursor:pointer;font-weight:700">${label}</summary>
+    <div style="margin-top:12px">${content}</div>
+  </details>`;
+}
+
 function renderDashboard(){
   const date=ds(viewDate);
   // When looking at today, run the (idempotent) overdue sweep first so a task whose deadline just
@@ -3437,10 +3470,11 @@ function renderDashboard(){
     pendingExt.forEach(([k,r])=>{extHtml+=`<div class="ext-request-card"><div><div style="font-weight:700;font-size:13px">${r.taskTitle}</div><div style="font-size:12px;margin:3px 0">From <b>${r.memberName}</b> — ${r.reason}</div><div style="font-size:11px;color:var(--text3)">Proposed: ${r.proposedDate} ${r.proposedTime}</div></div><div style="display:flex;gap:6px;flex-shrink:0"><button class="btn sm approve" onclick="approveExt('${k}')">Approve</button><button class="btn sm del" onclick="declineExt('${k}')">Decline</button></div></div>`;});
   }
 
-  const secCfg=[{k:'Pending',l:'Pending',c:'sh-red'},{k:'Ongoing',l:'Ongoing',c:'sh-yellow'},{k:'Needs Extension',l:'Needs Extension',c:'sh-teal'},{k:'Done',l:'Completed',c:'sh-green'}];
-
-  // Build pending section first (highest priority)
-  const pendingSec=(byS.Pending||[]).length?`<div class="section-hdr sh-red">Pending <span style="opacity:.7">(${(byS.Pending||[]).length})</span></div><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(byS.Pending||[],date)}</tbody></table></div>`:'';
+  const active=[...byS.Pending,...byS.Ongoing,...byS['Needs Extension']];
+  const actionNeeded=active.filter(t=>t._carryOrigin).sort((a,b)=>a._carryOrigin.localeCompare(b._carryOrigin))
+    .concat(byS.Pending.filter(t=>!t._carryOrigin));
+  const actionSec=actionNeeded.length?`<section style="margin:0 0 16px"><h3 style="font-size:16px;margin:0 0 8px">Action needed <span style="color:var(--text3);font-weight:500">(${actionNeeded.length})</span></h3><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(actionNeeded,date)}</tbody></table></div></section>`:'';
+  const inProgress={...byS,Ongoing:byS.Ongoing.filter(t=>!t._carryOrigin),'Needs Extension':byS['Needs Extension'].filter(t=>!t._carryOrigin)};
 
   // Include personal tasks in admin dashboard — show all users' personal tasks
   const adminPersonal=(D.personalTasks||[]).filter(t=>t._owner===CU.username);
@@ -3506,20 +3540,17 @@ function renderDashboard(){
         <button class="btn sm" onclick="openRemind()">Reminders</button>
       </div>
     </div>
+    ${dashboardOverview(metrics,date)}
     ${escBanner}${extHtml}
     ${quarterReminderBanner}
-    ${metricsHTML(metrics)}
-    ${pendingSec}
-    ${buildDashboardOngoing(byS,date)}
-    ${buildDashboardCompleted(byS,date)}
-    ${buildDashboardNeedsExtension(byS,date)}
-    ${buildDashboardResponseStatus()}
+    ${actionSec}
+    ${buildDashboardOngoing(inProgress,date)}
+    ${buildDashboardNeedsExtension(inProgress,date)}
     ${adminPersonalSec}
     ${memberPersonalSec}
     ${lvRenderDashboardCoverage(date)}
-    ${buildDashboardLeaveSummary()}
-    ${buildDashboardNonCompliance()}
-    ${buildActivityFeed()}`;
+    ${dashboardDetails('dashboard-completed','Completed tasks ('+byS.Done.length+')',buildDashboardCompleted(byS,date))}
+    ${dashboardDetails('dashboard-activity','Reports and activity',buildDashboardResponseStatus()+buildDashboardLeaveSummary()+buildDashboardNonCompliance()+buildActivityFeed())}`;
 }
 
 async function approveExt(key){if(!CU.isAdmin){toast('Only admins can approve extension requests');return;}const r=D.extRequests[key];if(!r)return;await fbUpd(`extRequests/${key}`,{status:'Approved',reviewedBy:CU.name,reviewedAt:Date.now()});await logAct(r.taskId,r.date,CU.name,`Extension approved for ${r.memberName}. New: ${r.proposedDate} ${r.proposedTime}`,'EXT_APPROVED');toast('Extension approved');}
