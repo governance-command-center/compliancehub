@@ -2354,7 +2354,7 @@ function ohHistoryValue(sheet,row,ri,status,day,cols,round){
 }
 
 
-function ohHistoryTable(firstLabel,statuses,rows,withActions=false){
+function ohHistoryTable(firstLabel,statuses,rows,extraHeaders=[]){
   const cell=' style="text-align:center;padding:8px 10px;border:1px solid var(--border)"';
   const first=' style="text-align:left;white-space:nowrap;padding:8px 12px;border:1px solid var(--border)"';
   const grouped=statuses.some(([, ,group])=>group);
@@ -2370,7 +2370,7 @@ function ohHistoryTable(firstLabel,statuses,rows,withActions=false){
     groups.map(({name,labels})=>name
       ?'<th scope="colgroup"'+cell+' colspan="'+labels.length+'">'+escHtml(name)+'</th>'
       :'<th scope="col"'+cell+span+'>'+escHtml(labels[0])+'</th>').join('')+
-    (withActions?'<th scope="col"'+cell+span+'>Stores</th>':'')+'</tr>'+
+    extraHeaders.map(label=>'<th scope="col"'+cell+span+'>'+escHtml(label)+'</th>').join('')+'</tr>'+
     (grouped?'<tr>'+groups.filter(group=>group.name).flatMap(group=>group.labels)
       .map(label=>'<th scope="col"'+cell+'>'+escHtml(label)+'</th>').join('')+'</tr>':'')+
     '</thead><tbody>'+rows.map(([label,...values])=>'<tr><th scope="row"'+first+'>'+escHtml(label)+'</th>'+
@@ -2389,41 +2389,50 @@ function ohHistory(sheet,view,today,region){
     const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[]);
     const rows=stores.map(([row,ri])=>({
       brand:row[0],
+      cdm:row[2],
+      lead:row[3],
       active:aoRowIsActive(sheet,ri),
       values:statuses.map(([id])=>ohHistoryValue(sheet,row,ri,id,day,cols,round))
     }));
     const label=ohRounds(region,day).length>1?formatDay(day)+' · '+ohRoundLabel(round):formatDay(day);
-    return {key:day+'-'+round,label,statuses,rows};
+    for(const row of rows)row.entered=row.values.filter(value=>value!==null).length;
+    return {key:day+'-'+round,label,statuses,rows:rows.filter(row=>row.active||row.entered>0)};
   }));
   const columns=[...new Map(snapshots.flatMap(({statuses})=>statuses.map(status=>[status[0],status]))).values()];
   const output=value=>value===null?'—':escHtml(value);
   const rows=snapshots.map(({key,label,statuses,rows})=>{
-    const eligible=rows.filter(row=>row.active||row.values.some(value=>value!==null)).length;
+    const noInputs=rows.filter(row=>row.active&&row.entered===0).length;
+    const incomplete=rows.filter(row=>row.active&&row.entered>0&&row.entered<statuses.length).length;
     const totals=new Map(statuses.map(([id],index)=>{
       const counts=rows.map(row=>row.values[index]).filter(value=>value!==null);
       const total=counts.length?counts.reduce((sum,count)=>sum+count,0):null;
-      const coverage=counts.length>0&&counts.length<eligible
-        ? '<div style="font-size:10px;color:var(--text3);white-space:nowrap">'+counts.length+' of '+eligible+' stores reported</div>' : '';
+      const coverage=counts.length>0&&counts.length<rows.length
+        ? '<div style="font-size:10px;color:var(--text3);white-space:nowrap">'+counts.length+' of '+rows.length+' stores reported</div>' : '';
       return [id,output(total)+coverage];
     }));
     return [label,...columns.map(([id])=>totals.get(id)??output(null)),
+      (noInputs||incomplete?'<div>'+noInputs+' no inputs · '+incomplete+' incomplete</div>':'')+
       ohViewButton('View stores',ohDetail===key,{detail:key})];
   });
   const selected=snapshots.find(({key})=>key===ohDetail);
   let detail='';
   if(selected){
-    const reported=selected.rows.filter(row=>row.values.some(value=>value!==null));
+    const stores=[...selected.rows].sort((a,b)=>a.entered-b.entered||String(a.brand).localeCompare(String(b.brand)));
+    const storeRows=stores.map(row=>[
+      row.brand,...row.values.map(output),escHtml(row.cdm||'—'),escHtml(row.lead||'—'),
+      row.entered===0?'No inputs':row.entered<selected.statuses.length?'Incomplete':'Complete'
+    ]);
     detail='<div style="padding:12px 14px;border-top:1px solid var(--border)"><h3>'+escHtml(selected.label)+'</h3>'+
-      (reported.length?ohHistoryTable('Store',selected.statuses,reported.map(row=>[row.brand,...row.values.map(output)])):
-        '<p>No store counts were entered for this date.</p>')+'</div>';
+      (storeRows.length?ohHistoryTable('Store',selected.statuses,storeRows,['CDM','Team Lead','Input status']):
+        '<p>No stores are listed for this date and platform.</p>')+'</div>';
   }
   return '<div style="padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">'+
     ohViewButton('Weekly',ohPeriod==='week',{period:'week'})+ohViewButton('Monthly',ohPeriod==='month',{period:'month'})+
     (ohPeriod==='month'
       ?'<label>Month <input type="month" class="finput" value="'+escHtml(anchor.slice(0,7))+'" max="'+today.slice(0,7)+'" onchange="if(this.value)ohSetView({anchor:this.value+\'-01\'})"></label>'
       :'<label>Week of <input type="date" class="finput" value="'+escHtml(anchor)+'" max="'+today+'" onchange="if(this.value)ohSetView({anchor:this.value})"></label>')+
-    '</div><p style="padding:0 14px;font-size:12px;color:var(--text3)">Totals include saved store counts for each status. 0 means zero was entered. — means no count is available. Reporting coverage uses the current active store list plus any other stores with saved counts that day.</p>'+
-    (rows.length?ohHistoryTable('Date',columns,rows,true):'<p style="padding:0 14px 14px">No tracking dates in this period.</p>')+detail;
+    '</div><p style="padding:0 14px;font-size:12px;color:var(--text3)">Totals include saved store counts for each status. 0 means zero was entered. — means no count is available. Missing inputs use the current active store list and current assignments. Check those assignments before following up on older dates. For today, the counts may still change before the deadline.</p>'+
+    (rows.length?ohHistoryTable('Date',columns,rows,['Stores']):'<p style="padding:0 14px 14px">No tracking dates in this period.</p>')+detail;
 }
 function ohPlatform(row){
   const platform=String(row?.[1]||'').trim().toLowerCase();
