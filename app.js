@@ -3084,36 +3084,35 @@ function buildDashboardLeaveSummary(){
   </div>`;
 }
 
-const LV_PILOT_ACCOUNTS={
-  goldie:{email:'goldie.gunarso@compliance.example',uid:'E9kaMW14IUc0W4x5xm7VIBgVA1Q2'},
-  'merry rose':{email:'merryrose.tumulak@compliance.example',uid:'BqQCHudN5ucWmlbiCZXzuk8d6F52'},
-  admin:{email:'vhino.santos@compliance.example',uid:'NTkj9JuNqiVxUJFl9LCN1mGlrLI3'}
-};
+const LV_PILOT_SUBMITTER={email:'vhino.santos@compliance.example',uid:'NTkj9JuNqiVxUJFl9LCN1mGlrLI3'};
+const LV_PILOT_ADMIN_UID='aXTgp99LXaQX4ycrN8QWsG68v1e2';
 let lvPilotSession=null;
 let lvPilotGeneration=0;
 
 function renderLeavePilot(date){
-  const account=LV_PILOT_ACCOUNTS[CU.username];
-  if(!account)return '';
-  const session=lvPilotSession?.uid===account.uid?lvPilotSession:null;
+  if(!CU.isAdmin)return '';
+  const session=lvPilotSession;
+  const isSubmitter=session?.uid===LV_PILOT_SUBMITTER.uid;
   const row=session?.row;
   const acknowledged=!!row&&row.acknowledgedRevision===row.revision;
   const safe=(value)=>escHtml(value||'').replace(/<br>/g,'\n');
   if(!session){
     return `<section class="panel"><h3>Leave handover pilot</h3>
       <form onsubmit="connectLeavePilot(event)"><label class="flabel">Firebase pilot password
-        <input class="finput nb" type="password" name="password" required autocomplete="off"></label>
-        <button class="btn sm primary">Open pilot</button><p id="lv-pilot-message" role="status"></p>
+        <input class="finput nb" type="password" name="password" autocomplete="off"></label>
+        <button class="btn sm primary">Open as Vhino</button>
+      <button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>
+      <p id="lv-pilot-message" role="status"></p>
       </form></section>`;
   }
   return `<section class="panel"><h3>Leave handover pilot</h3>
     ${session.error?`<p role="status">${escHtml(session.error)}</p>`:
-      row?`<p><strong>Goldie → Merry Rose · ${safe(row.date)}</strong> · ${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</p>
+      row?`<p><strong>Vhino → Admin · ${safe(row.date)}</strong> · ${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</p>
         <p><strong>Stores and regions</strong><br>${escHtml(row.stores)}</p>
         <p><strong>${acknowledged&&date===row.date?'Coverage due':'Tasks and deadlines'}</strong><br>${escHtml(row.tasks)}</p>
         ${row.notes?`<p><strong>Open issues and supporting links</strong><br>${escHtml(row.notes)}</p>`:''}
         <p>Calendar invite ${row.calendarSent?'sent':'pending'}</p>`:'<p>No handover submitted yet.</p>'}
-    ${CU.username==='goldie'&&!session.error&&!session.loading?`<form onsubmit="submitLeavePilot(event)">
+    ${isSubmitter&&!session.error&&!session.loading?`<form onsubmit="submitLeavePilot(event)">
       <label class="flabel">Leave date<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
       <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" maxlength="1000" required>${safe(row?.stores)}</textarea></label>
       <label class="flabel">Tasks and deadlines<textarea class="finput nb" name="tasks" maxlength="4000" required>${safe(row?.tasks)}</textarea></label>
@@ -3121,20 +3120,21 @@ function renderLeavePilot(date){
       <label><input type="checkbox" name="calendarSent" ${row?.calendarSent?'checked':''}> Calendar invite sent</label>
       <button class="btn sm primary">${row?'Update handover':'Submit handover'}</button>
     </form>`:''}
-    ${CU.username==='merry rose'&&row&&!acknowledged?`<button class="btn sm primary" onclick="acknowledgeLeavePilot()">Acknowledge handover</button>`:''}
+    ${session.uid===LV_PILOT_ADMIN_UID&&row&&!acknowledged?`<button class="btn sm primary" onclick="acknowledgeLeavePilot()">Acknowledge handover</button>`:''}
     <button class="btn sm" onclick="closeLeavePilot();renderDashboard()">Close pilot</button>
   </section>`;
 }
 
-async function connectLeavePilot(event){
+async function connectLeavePilot(event,asAdmin=false){
   event.preventDefault();
-  const form=event.currentTarget;
-  const account=LV_PILOT_ACCOUNTS[CU.username];
+  const form=asAdmin?event.currentTarget.form:event.currentTarget;
   const message=form.querySelector('[role=status]');
-  if(!account||form.querySelector('button').disabled)return;
+  const buttons=Array.from(form.querySelectorAll('button'));
+  if(!CU.isAdmin||buttons.some(button=>button.disabled))return;
   const password=form.elements.password.value;
+  if(!asAdmin&&!password){message.textContent='Enter the Vhino pilot password.';return;}
   form.elements.password.value='';
-  form.querySelector('button').disabled=true;
+  buttons.forEach(button=>button.disabled=true);
   const generation=++lvPilotGeneration;
   let auth;
   try{
@@ -3149,17 +3149,23 @@ async function connectLeavePilot(event){
       });
     }
     if(generation!==lvPilotGeneration)return;
-    const app=firebase.apps.find(item=>item.name==='leave-pilot')||
-      firebase.initializeApp(firebase.app().options,'leave-pilot');
-    auth=app.auth();
-    await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
-    const {user}=await auth.signInWithEmailAndPassword(account.email,password);
-    if(generation!==lvPilotGeneration||user.uid!==account.uid){
-      await auth.signOut();
+    const app=asAdmin?firebase.app():(firebase.apps.find(item=>item.name==='leave-pilot')||
+      firebase.initializeApp(firebase.app().options,'leave-pilot'));
+    let user;
+    if(asAdmin){
+      user=app.auth().currentUser;
+    }else{
+      auth=app.auth();
+      await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+      ({user}=await auth.signInWithEmailAndPassword(LV_PILOT_SUBMITTER.email,password));
+    }
+    const expectedUid=asAdmin?LV_PILOT_ADMIN_UID:LV_PILOT_SUBMITTER.uid;
+    if(generation!==lvPilotGeneration||user?.uid!==expectedUid){
+      if(auth)await auth.signOut();
       if(generation===lvPilotGeneration)message.textContent='The sign-in does not match the pilot account.';
       return;
     }
-    const ref=app.firestore().doc('leaveHandoverPilot/goldie');
+    const ref=app.firestore().doc('leaveHandoverPilot/vhino');
     const session={auth,uid:user.uid,ref,row:null,loading:true};
     lvPilotSession=session;
     session.unsubscribe=ref.onSnapshot(snap=>{
@@ -3177,7 +3183,7 @@ async function connectLeavePilot(event){
   }catch(error){
     if(auth&&generation===lvPilotGeneration)await auth.signOut().catch(()=>{});
     if(generation===lvPilotGeneration)message.textContent='Could not sign in to the pilot. Check the password and try again.';
-  }finally{form.querySelector('button').disabled=false;}
+  }finally{buttons.forEach(button=>button.disabled=false);}
 }
 
 function closeLeavePilot(){
@@ -3185,13 +3191,13 @@ function closeLeavePilot(){
   const session=lvPilotSession;
   lvPilotSession=null;
   session?.unsubscribe?.();
-  session?.auth.signOut().catch(()=>{});
+  session?.auth?.signOut().catch(()=>{});
 }
 
 async function submitLeavePilot(event){
   event.preventDefault();
   const session=lvPilotSession;
-  if(CU.username!=='goldie'||session?.uid!==LV_PILOT_ACCOUNTS.goldie.uid)return;
+  if(!CU.isAdmin||session?.uid!==LV_PILOT_SUBMITTER.uid)return;
   const fields=new FormData(event.currentTarget);
   const stores=fields.get('stores').trim(),tasks=fields.get('tasks').trim();
   if(!stores||!tasks){toast('Enter the covered stores and tasks');return;}
@@ -3212,7 +3218,7 @@ async function submitLeavePilot(event){
 
 async function acknowledgeLeavePilot(){
   const session=lvPilotSession;
-  if(CU.username!=='merry rose'||session?.uid!==LV_PILOT_ACCOUNTS['merry rose'].uid||!session.row)return;
+  if(!CU.isAdmin||session?.uid!==LV_PILOT_ADMIN_UID||!session.row)return;
   try{
     await session.ref.update({
       acknowledgedRevision:session.row.revision,
