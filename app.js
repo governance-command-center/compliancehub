@@ -3089,39 +3089,87 @@ const LV_PILOT_ADMIN_UID='aXTgp99LXaQX4ycrN8QWsG68v1e2';
 let lvPilotSession=null;
 let lvPilotGeneration=0;
 
+function lvPilotTaskEntries(value){
+  return (value||'').split('\n').filter(line=>line.trim()).map(line=>{
+    const [task,deadline='',store='']=line.split('\t');
+    return {task,deadline,store};
+  });
+}
+
+function lvPilotTaskRow({task='',deadline='',store=''}={}){
+  const attr=value=>escHtml(value).replace(/<br>/g,' ');
+  return `<div class="fg" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)) auto;gap:8px" data-handover-task>
+    <label class="flabel">Task<input class="finput nb" name="task" value="${attr(task)}" placeholder="Order status monitoring" maxlength="250" required></label>
+    <label class="flabel">Store or scope<input class="finput nb" name="taskStore" value="${attr(store)}" placeholder="Chloe SG or all stores" maxlength="150"></label>
+    <label class="flabel">Deadline and time zone<input class="finput nb" name="taskDeadline" value="${attr(deadline)}" placeholder="11:00 AM SGT" maxlength="100"></label>
+    <button type="button" class="btn sm" style="align-self:end" onclick="removeLeavePilotTask(this)">Remove</button>
+  </div>`;
+}
+
+function removeLeavePilotTask(button){
+  const row=button.closest('[data-handover-task]');
+  if(row.parentElement.children.length===1){row.querySelectorAll('input').forEach(input=>input.value='');return;}
+  row.remove();
+}
+
+function lvSetPilotEditing(editing){
+  if(lvPilotSession)lvPilotSession.editing=editing;
+  renderLeaves();
+}
+
 function renderLeavePilot(date){
   if(!CU.isAdmin)return '';
   const session=lvPilotSession;
-  const isSubmitter=session?.uid===LV_PILOT_SUBMITTER.uid;
-  const row=session?.row;
-  const acknowledged=!!row&&row.acknowledgedRevision===row.revision;
-  const safe=(value)=>escHtml(value||'').replace(/<br>/g,'\n');
   if(!session){
-    return `<section class="panel"><h3>Leave handover pilot</h3>
-      <form onsubmit="connectLeavePilot(event)"><label class="flabel">Firebase pilot password
+    return `<section class="panel" style="max-width:680px"><h3>Leave handover pilot</h3>
+      <form onsubmit="connectLeavePilot(event)"><label class="flabel">Vhino pilot password
         <input class="finput nb" type="password" name="password" autocomplete="off"></label>
-        <button class="btn sm primary">Open as Vhino</button>
-      <button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>
-      <p id="lv-pilot-message" role="status"></p>
+        <div class="form-actions">
+          <button class="btn sm primary">Open as Vhino</button>
+          <button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>
+        </div><div id="lv-pilot-message" role="status"></div>
       </form></section>`;
   }
-  return `<section class="panel"><h3>Leave handover pilot</h3>
-    ${session.error?`<p role="status">${escHtml(session.error)}</p>`:
-      row?`<p><strong>Vhino → Admin · ${safe(row.date)}</strong> · ${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</p>
-        <p><strong>Stores and regions</strong><br>${escHtml(row.stores)}</p>
-        <p><strong>${acknowledged&&date===row.date?'Coverage due':'Tasks and deadlines'}</strong><br>${escHtml(row.tasks)}</p>
-        ${row.notes?`<p><strong>Open issues and supporting links</strong><br>${escHtml(row.notes)}</p>`:''}
-        <p>Calendar invite ${row.calendarSent?'sent':'pending'}</p>`:'<p>No handover submitted yet.</p>'}
-    ${isSubmitter&&!session.error&&!session.loading?`<form onsubmit="submitLeavePilot(event)">
-      <label class="flabel">Leave date<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
-      <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" maxlength="1000" required>${safe(row?.stores)}</textarea></label>
-      <label class="flabel">Tasks and deadlines<textarea class="finput nb" name="tasks" maxlength="4000" required>${safe(row?.tasks)}</textarea></label>
-      <label class="flabel">Open issues and supporting links<textarea class="finput nb" name="notes" maxlength="4000">${safe(row?.notes)}</textarea></label>
-      <label><input type="checkbox" name="calendarSent" ${row?.calendarSent?'checked':''}> Calendar invite sent</label>
-      <button class="btn sm primary">${row?'Update handover':'Submit handover'}</button>
-    </form>`:''}
-    ${session.uid===LV_PILOT_ADMIN_UID&&row&&!acknowledged?`<button class="btn sm primary" onclick="acknowledgeLeavePilot()">Acknowledge handover</button>`:''}
-    <button class="btn sm" onclick="closeLeavePilot();renderDashboard()">Close pilot</button>
+  const row=session.row;
+  const isSubmitter=session.uid===LV_PILOT_SUBMITTER.uid;
+  const acknowledged=!!row&&row.acknowledgedRevision===row.revision;
+  const editing=isSubmitter&&!session.loading&&!session.error&&(!row||session.editing);
+  const tasks=lvPilotTaskEntries(row?.tasks);
+  const safe=(value)=>escHtml(value||'').replace(/<br>/g,'\n');
+  const review=row?`<div class="fg fg2">
+      <div><h4>Stores and regions</h4><div>${escHtml(row.stores)}</div></div>
+      <div><h4>Calendar invite</h4><div>${row.calendarSent?'Sent':'Pending'}</div></div>
+    </div>
+    <h4>${acknowledged&&date===row.date?'Coverage due':'Coverage tasks'}</h4>
+    <div class="tbl-wrap"><table><thead><tr><th>Task</th><th>Store or scope</th><th>Deadline</th></tr></thead><tbody>
+      ${tasks.map(({task,store,deadline})=>`<tr><td>${escHtml(task)}</td><td>${escHtml(store||'—')}</td><td>${escHtml(deadline||'—')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h4>Open issues and supporting links</h4><p>${escHtml(row.notes||'None recorded')}</p>`:'<p>No handover submitted yet.</p>';
+  return `<section class="panel" style="max-width:940px">
+    <h3>${editing?(row?'Edit handover':'Create handover'):'Leave handover'}</h3>
+    <p>Vhino → Admin${row?` · ${safe(row.date)} · <strong>${acknowledged?'Acknowledged':'Awaiting acknowledgment'}</strong>`:''}</p>
+    ${session.error?`<p role="status">${escHtml(session.error)}</p>`:session.loading?'<p role="status">Loading handover…</p>':editing?`
+      <form onsubmit="submitLeavePilot(event)">
+        <div class="fg fg2">
+          <label class="flabel">Leave date<input class="finput nb" type="date" name="date" value="${safe(row?.date||date)}" required></label>
+          <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" maxlength="1000" placeholder="One store per line" required>${safe(row?.stores)}</textarea></label>
+        </div>
+        <h4>Coverage tasks</h4>
+        <div id="lv-pilot-tasks">${(tasks.length?tasks:[{}]).map(lvPilotTaskRow).join('')}</div>
+        <button type="button" class="btn sm" onclick="document.getElementById('lv-pilot-tasks').insertAdjacentHTML('beforeend',lvPilotTaskRow())">Add task</button>
+        <label class="flabel" style="display:block;margin-top:14px">Open issues and supporting links
+          <textarea class="finput nb" name="notes" maxlength="4000" placeholder="Optional. Add any open issue, next step, or reference link.">${safe(row?.notes)}</textarea></label>
+        <label><input type="checkbox" name="calendarSent" ${row?.calendarSent?'checked':''}> Calendar invite sent</label>
+        <div class="form-actions">
+          ${row?'<button class="btn sm" type="button" onclick="lvSetPilotEditing(false)">Cancel</button>':''}
+          <button class="btn sm primary">${row?'Save and request acknowledgment':'Submit handover'}</button>
+        </div>
+      </form>`:review}
+    <div class="form-actions">
+      ${isSubmitter&&row&&!editing&&!session.error?`<button class="btn sm primary" onclick="lvSetPilotEditing(true)">Edit handover</button>`:''}
+      ${session.uid===LV_PILOT_ADMIN_UID&&row&&!acknowledged?`<button class="btn sm primary" onclick="acknowledgeLeavePilot()">Acknowledge handover</button>`:''}
+      <button class="btn sm" onclick="closeLeavePilot();renderLeaves()">Close pilot</button>
+    </div>
   </section>`;
 }
 
@@ -3172,14 +3220,14 @@ async function connectLeavePilot(event,asAdmin=false){
       if(lvPilotSession!==session)return;
       session.row=snap.data()||null;
       session.loading=false;
-      if(_curPage==='dashboard')renderDashboard();
+      if(_curPage==='leaves'&&_lvTab==='handover')renderLeaves();
     },error=>{
       if(lvPilotSession!==session)return;
       session.loading=false;
       session.error=error.code==='permission-denied'?'Firestore denied access to this pilot handover.':'Could not load the pilot handover.';
-      if(_curPage==='dashboard')renderDashboard();
+      if(_curPage==='leaves'&&_lvTab==='handover')renderLeaves();
     });
-    if(_curPage==='dashboard')renderDashboard();
+    if(_curPage==='leaves'&&_lvTab==='handover')renderLeaves();
   }catch(error){
     if(auth&&generation===lvPilotGeneration)await auth.signOut().catch(()=>{});
     if(generation===lvPilotGeneration)message.textContent='Could not sign in to the pilot. Check the password and try again.';
@@ -3199,7 +3247,11 @@ async function submitLeavePilot(event){
   const session=lvPilotSession;
   if(!CU.isAdmin||session?.uid!==LV_PILOT_SUBMITTER.uid)return;
   const fields=new FormData(event.currentTarget);
-  const stores=fields.get('stores').trim(),tasks=fields.get('tasks').trim();
+  const stores=fields.get('stores').trim();
+  const clean=value=>value.replace(/[\t\r\n]/g,' ').trim();
+  const taskNames=fields.getAll('task'),deadlines=fields.getAll('taskDeadline'),scopes=fields.getAll('taskStore');
+  const tasks=taskNames.map((task,index)=>[task,deadlines[index],scopes[index]].map(clean).join('\t')).join('\n');
+  if(taskNames.some(task=>!clean(task))||tasks.length>4000){toast('Enter each task name and keep the task list under 4,000 characters');return;}
   if(!stores||!tasks){toast('Enter the covered stores and tasks');return;}
   const revision=session.row?.revision;
   try{
@@ -3212,6 +3264,8 @@ async function submitLeavePilot(event){
         submittedAt:firebase.firestore.FieldValue.serverTimestamp()
       });
     });
+    session.editing=false;
+    if(_curPage==='leaves'&&_lvTab==='handover')renderLeaves();
     toast('Pilot handover submitted');
   }catch(error){toast('Could not submit. Reopen the pilot and try again.');}
 }
@@ -3377,7 +3431,6 @@ function renderDashboard(){
     ${buildDashboardResponseStatus()}
     ${adminPersonalSec}
     ${memberPersonalSec}
-    ${renderLeavePilot(date)}
     ${buildDashboardLeaveSummary()}
     ${buildDashboardNonCompliance()}
     ${buildActivityFeed()}`;
@@ -13005,12 +13058,13 @@ function renderLeaves(){
   if(!_lvSumMonth)_lvSumMonth=LV_MONTHS[new Date().getMonth()]+' '+now_year;
 
   const tabBar=`<div style="display:flex;gap:6px;border-bottom:1px solid var(--border);margin-bottom:16px;padding-bottom:0">
-    ${['log','records','summary'].map(t=>`<button onclick="_lvTab='${t}';renderLeaves()" style="padding:7px 14px;border:none;background:transparent;font-size:13px;font-weight:${_lvTab===t?'700':'500'};color:${_lvTab===t?'var(--text)':'var(--text3)'};cursor:pointer;border-bottom:${_lvTab===t?'2px solid var(--text)':'2px solid transparent'};margin-bottom:-1px">${t==='log'?'Log leave':t==='records'?'Records':'Monthly summary'}</button>`).join('')}
+    ${(CU.isAdmin?['log','records','summary','handover']:['log','records','summary']).map(t=>`<button onclick="_lvTab='${t}';renderLeaves()" style="padding:7px 14px;border:none;background:transparent;font-size:13px;font-weight:${_lvTab===t?'700':'500'};color:${_lvTab===t?'var(--text)':'var(--text3)'};cursor:pointer;border-bottom:${_lvTab===t?'2px solid var(--text)':'2px solid transparent'};margin-bottom:-1px">${t==='log'?'Log leave':t==='records'?'Records':t==='handover'?'Handover':'Monthly summary'}</button>`).join('')}
   </div>`;
 
   let content='';
   if(_lvTab==='log') content=lvRenderLogForm();
   else if(_lvTab==='records') content=lvRenderRecords();
+  else if(_lvTab==='handover'&&CU.isAdmin) content=renderLeavePilot(ds(now()));
   else content=lvRenderSummary();
 
   el.innerHTML=`<div class="page-header"><div class="page-title">Leave Tracker</div>${_lvTab==='records'?`<button class="btn success" onclick="lvExportCSV()">&#8595; Export CSV</button>`:_lvTab==='summary'?`<button class="btn success" onclick="lvExportSummaryCSV()">&#8595; Export CSV</button>`:''}</div>${tabBar}${content}`;
