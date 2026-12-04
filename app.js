@@ -2466,6 +2466,10 @@ function ohMemberCompliance(tracker,date,asOf){
       }
     });
   }
+  return summarizeMemberChecks(members);
+}
+
+function summarizeMemberChecks(members){
   return [...members].map(([member,checks])=>{
     const count=state=>checks.filter(check=>check.state===state).length;
     const complete=count('Complete'), incomplete=count('Incomplete'), blank=count('No inputs'), upcoming=count('Not yet due');
@@ -2497,23 +2501,27 @@ function ohComplianceView(tracker){
   const today=ohToday('SG'), asOf=now().getTime();
   const date=ohComplianceDate&&ohComplianceDate<=today?ohComplianceDate:ohDefaultComplianceDate(asOf,today,tracker);
   const members=ohMemberCompliance(tracker,date,asOf);
-  const visible=ohComplianceFilter?members.filter(row=>row.followUp):members;
+  return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
+    '<label>Date <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="ohSetComplianceDate(this.value)"></label>'+
+    '<label><input type="checkbox" onchange="ohSetComplianceFilter(this.checked)"'+(ohComplianceFilter?' checked':'')+'> Needs follow-up only</label></div>'+
+    '<p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
+    renderMemberChecks(members,date,ohComplianceFilter)+'</div>';
+}
+
+function renderMemberChecks(members,date,followUpOnly){
+  const visible=followUpOnly?members.filter(row=>row.followUp):members;
   const rows=visible.map(row=>{
     const status=row.followUp?'Needs follow-up':row.upcoming?'Not yet due':'Compliant';
     const details=row.checks.map(check=>'<li style="margin:6px 0">'+
       escHtml([check.store,check.region,check.platform,check.lead?'Lead: '+check.lead:'',
-        ohRounds(check.region,date).length>1?ohRoundLabel(check.round):'',check.state].filter(Boolean).join(' · '))+
+        check.cycle||(check.round!==undefined&&ohRounds(check.region,date).length>1?ohRoundLabel(check.round):''),check.state].filter(Boolean).join(' · '))+
       (check.missing.length?'<div style="color:var(--text3)">Missing: '+escHtml(check.missing.map(ohStatusLabel).join(', '))+'</div>':'')+
       '</li>').join('');
     return [row.member,...[row.checks.length,row.complete,row.incomplete,row.blank,row.upcoming,status].map(escHtml),
       '<details style="text-align:left"><summary>View checks</summary><ul style="padding-left:16px">'+details+'</ul></details>'];
   });
-  return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
-    '<label>Date <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="ohSetComplianceDate(this.value)"></label>'+
-    '<label><input type="checkbox" onchange="ohSetComplianceFilter(this.checked)"'+(ohComplianceFilter?' checked':'')+'> Needs follow-up only</label></div>'+
-    '<p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
-    (rows.length?ohHistoryTable('Member',[],rows,['Required checks','Complete','Incomplete','No inputs','Not yet due','Status','Stores']):
-      '<p>'+(members.length?'No members need follow-up for this date.':'No required checks for this date.')+'</p>')+'</div>';
+  return (rows.length?ohHistoryTable('Member',[],rows,['Required checks','Complete','Incomplete','No inputs','Not yet due','Status','Stores']):
+      '<p>'+(members.length?'No members need follow-up for this date.':'No required checks for this date.')+'</p>');
 }
 
 function ohHistoryTable(firstLabel,statuses,rows,extraHeaders=[]){
@@ -8954,8 +8962,95 @@ function ltSelectOrderHealth(){
 
 function ltSelect(key){_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
 
+const trackerComplianceViews=new Map();
+
+function setTrackerCompliance(key,settings){
+  if(!CU?.isAdmin)return;
+  trackerComplianceViews.set(key,{...trackerComplianceViews.get(key),...settings});
+  renderLiveTrackers();
+}
+
+function collectTrackerMemberChecks(tracker,date,monthly,asOf){
+  const members=new Map();
+  const finance=tracker.category==='Finance';
+  function add(check,member){
+    const name=String(member||'').trim()||'Unassigned';
+    if(!members.has(name))members.set(name,[]);
+    members.get(name).push(check);
+  }
+  for(const [sheetName,sheet] of Object.entries(tracker.sheets||{})){
+    if(!sheet||sheetName.toLowerCase()==='exited')continue;
+    if(finance){
+      const column=monthly?frActiveMonthlyColIdx(sheet,sheetName,date):frActiveColIdx(sheet,sheetName,date);
+      if(column===-1)continue;
+      const cycle=_frScanDateCols(sheet,sheetName).find(group=>group.ci===column);
+      if(!cycle?.dueDate)continue;
+      const dueDate=ds(cycle.dueDate);
+      const pastDue=asOf>=Date.parse(dueDate+'T17:00:00+08:00');
+      const regionCol=frFixedColIdx(sheet,sheetName,'region');
+      const accountCol=frFixedColIdx(sheet,sheetName,'acct');
+      const brandCol=frFixedColIdx(sheet,sheetName,'brand');
+      const execCol=frFixedColIdx(sheet,sheetName,'exec');
+      const header=sheet.headerRows?.[0]||sheet.row0||[];
+      const leadCol=header.findIndex(label=>/team.?lead|^tl$/i.test(String(label||'')));
+      for(const row of sheet.rows||[]){
+        if(!String(row?.[regionCol]||'').trim()||/^(inactive|exited)$/i.test(String(row[accountCol]||'').trim()))continue;
+        const done=frIsDone(row[column]);
+        add({store:row[brandCol]||row[brandCol-1]||'Unknown store',region:row[regionCol],platform:sheetName,
+          lead:row[leadCol<0?execCol+1:leadCol],cycle:(monthly?'Monthly':'Weekly')+' report due '+dueDate,
+          state:done?'Complete':pastDue?'No inputs':'Not yet due',missing:done?[]:[['report','Finance report input']]},row[execCol]);
+      }
+    }else{
+      const columns=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
+      if(!columns.length)continue;
+      const pastDue=asOf>=Date.parse(date+'T12:00:00+08:00');
+      (sheet.rows||[]).forEach((row,index)=>{
+        const store=String(row?.[0]||'').trim();
+        if(!store||store.toUpperCase()==='TOTAL'||!aoRowIsActive(sheet,index))return;
+        const missing=aoColLabels(tracker).flatMap((label,i)=>{
+          const value=String(row[columns[i]]??'').trim();
+          return value&&value.toUpperCase()!=='OFF'?[]:[[i,label]];
+        });
+        const state=!missing.length?'Complete':!pastDue?'Not yet due':missing.length===2?'No inputs':'Incomplete';
+        add({store,region:sheetName,platform:row[1],lead:row[3],state,missing},row[2]);
+      });
+    }
+  }
+  return summarizeMemberChecks(members);
+}
+
+function renderTrackerCompliance(key,tracker,settings){
+  const finance=tracker.category==='Finance';
+  const today=ohToday('SG'), asOf=now().getTime();
+  const day=new Date(today+'T12:00:00');
+  if(!finance){
+    if(asOf<Date.parse(today+'T12:00:00+08:00'))day.setDate(day.getDate()-1);
+    while(day.getDay()%6===0)day.setDate(day.getDate()-1);
+  }
+  const date=settings.date&&settings.date<=today?settings.date:ds(day);
+  const monthly=!!settings.monthly;
+  const keyArg=escHtml(JSON.stringify(key));
+  const update='setTrackerCompliance('+keyArg+',';
+  const members=collectTrackerMemberChecks(tracker,date,monthly,asOf);
+  return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
+    '<label>'+(finance?'Reporting date':'Date')+' <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="'+update+'{date:this.value})"></label>'+
+    (finance?'<label>Cycle <select class="finput" onchange="'+update+'{monthly:this.value===&quot;monthly&quot;})">'+
+      '<option value="weekly">Weekly</option><option value="monthly"'+(monthly?' selected':'')+'>Monthly</option></select></label>':'')+
+    '<label><input type="checkbox" onchange="'+update+'{followUp:this.checked})"'+(settings.followUp?' checked':'')+'> Needs follow-up only</label></div>'+
+    '<p style="margin:10px 0;color:var(--text3)">'+(finance?'Shows each platform’s latest report due on or before the selected date. ':'')+
+    'Based on current active stores and assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
+    renderMemberChecks(members,date,settings.followUp)+'</div>';
+}
+
 function buildTrackerContent(key){
   const t=D.trackers[key];if(!t)return'';
+  const settings=trackerComplianceViews.get(key)||{};
+  const hasCompliance=CU?.isAdmin&&!t.ohLinked&&(t.category==='Finance'||t.category==='AO Tracker');
+  const complianceNav=hasCompliance?'<div aria-label="Tracker view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
+    [[false,'Tracker'],[true,'Member Compliance']].map(([open,label])=>
+      '<button type="button" class="btn sm '+(!!settings.open===open?'primary':'')+'" aria-pressed="'+(!!settings.open===open)+
+      '" onclick="setTrackerCompliance('+escHtml(JSON.stringify(key))+',{open:'+open+'})">'+label+'</button>').join('')+'</div>':'';
+  if(hasCompliance&&settings.open)return complianceNav+renderTrackerCompliance(key,t,settings);
   const sheets=t.sheets||{};
   const allNames=Object.keys(sheets);
   // Respect saved tab order if present
@@ -9125,7 +9220,7 @@ function buildTrackerContent(key){
     return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+deadlineHtml+
       (ohMode==='history'?ohHistory(sh,view,today,_activeTrackerSheet):buildAOTable(key,_activeTrackerSheet,sh));
   }
-  return tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
+  return complianceNav+tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
 }
 
 function ltSetSheet(key,sheet){_activeTrackerSheet=sheet;renderLiveTrackers();}
