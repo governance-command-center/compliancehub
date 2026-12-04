@@ -3090,6 +3090,10 @@ const LV_PILOT_ADMIN_UID='aXTgp99LXaQX4ycrN8QWsG68v1e2';
 let lvPilotSession=null;
 let lvPilotGeneration=0;
 
+function lvCanOpenPilot(){
+  return !!CU&&(CU.isAdmin||String(CU.name||'').trim().toLowerCase()==='vhino santos');
+}
+
 function lvPilotTaskEntries(value){
   return (value||'').split('\n').filter(line=>line.trim()).map(line=>{
     const [task,deadline='',store='',dueDate='']=line.split('\t');
@@ -3120,7 +3124,7 @@ function lvSetPilotEditing(editing){
 }
 
 function renderLeavePilot(date){
-  if(!CU.isAdmin)return '';
+  if(!lvCanOpenPilot())return '';
   const session=lvPilotSession;
   if(!session){
     return `<section class="panel" style="max-width:680px"><h3>Leave handover pilot</h3>
@@ -3128,7 +3132,7 @@ function renderLeavePilot(date){
         <input class="finput nb" type="password" name="password" autocomplete="off"></label>
         <div class="form-actions">
           <button class="btn sm primary">Open as Vhino</button>
-          <button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>
+          ${CU.isAdmin?'<button class="btn sm" type="button" onclick="connectLeavePilot(event,true)">Open as Admin</button>':''}
         </div><div id="lv-pilot-message" role="status"></div>
       </form></section>`;
   }
@@ -3182,7 +3186,7 @@ async function connectLeavePilot(event,asAdmin=false){
   const form=asAdmin?event.currentTarget.form:event.currentTarget;
   const message=form.querySelector('[role=status]');
   const buttons=Array.from(form.querySelectorAll('button'));
-  if(!CU.isAdmin||buttons.some(button=>button.disabled))return;
+  if(!lvCanOpenPilot()||(asAdmin&&!CU.isAdmin)||buttons.some(button=>button.disabled))return;
   const password=form.elements.password.value;
   if(!asAdmin&&!password){message.textContent='Enter the Vhino pilot password.';return;}
   form.elements.password.value='';
@@ -3190,7 +3194,7 @@ async function connectLeavePilot(event,asAdmin=false){
   const generation=++lvPilotGeneration;
   let auth;
   try{
-    await lvLoadFirestore();
+    await Promise.all([lvLoadFirestore(),lvLoadPilotAuth()]);
     if(generation!==lvPilotGeneration)return;
     const app=asAdmin?firebase.app():(firebase.apps.find(item=>item.name==='leave-pilot')||
       firebase.initializeApp(firebase.app().options,'leave-pilot'));
@@ -3240,7 +3244,7 @@ function closeLeavePilot(){
 async function submitLeavePilot(event){
   event.preventDefault();
   const session=lvPilotSession;
-  if(!CU.isAdmin||session?.uid!==LV_PILOT_SUBMITTER.uid)return;
+  if(!lvCanOpenPilot()||session?.uid!==LV_PILOT_SUBMITTER.uid)return;
   const fields=new FormData(event.currentTarget);
   const stores=fields.get('stores').trim();
   const clean=value=>value.replace(/[\t\r\n]/g,' ').trim();
@@ -3285,6 +3289,24 @@ async function acknowledgeLeavePilot(){
 let lvDashboardHandover=null;
 let lvDashboardListener=null;
 let lvFirestoreLoading=null;
+let lvPilotAuthLoading=null;
+
+function lvLoadPilotAuth(){
+  if(firebase.auth)return Promise.resolve();
+  if(!lvPilotAuthLoading){
+    lvPilotAuthLoading=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js';
+      script.onload=resolve;
+      script.onerror=reject;
+      document.head.appendChild(script);
+    }).catch(error=>{
+      lvPilotAuthLoading=null;
+      throw error;
+    });
+  }
+  return lvPilotAuthLoading;
+}
 
 function lvLoadFirestore(){
   if(firebase.firestore)return Promise.resolve();
@@ -13122,13 +13144,13 @@ function renderLeaves(){
   if(!_lvSumMonth)_lvSumMonth=LV_MONTHS[new Date().getMonth()]+' '+now_year;
 
   const tabBar=`<div style="display:flex;gap:6px;border-bottom:1px solid var(--border);margin-bottom:16px;padding-bottom:0">
-    ${(CU.isAdmin?['log','records','summary','handover']:['log','records','summary']).map(t=>`<button onclick="_lvTab='${t}';renderLeaves()" style="padding:7px 14px;border:none;background:transparent;font-size:13px;font-weight:${_lvTab===t?'700':'500'};color:${_lvTab===t?'var(--text)':'var(--text3)'};cursor:pointer;border-bottom:${_lvTab===t?'2px solid var(--text)':'2px solid transparent'};margin-bottom:-1px">${t==='log'?'Log leave':t==='records'?'Records':t==='handover'?'Handover':'Monthly summary'}</button>`).join('')}
+    ${(lvCanOpenPilot()?['log','records','summary','handover']:['log','records','summary']).map(t=>`<button onclick="_lvTab='${t}';renderLeaves()" style="padding:7px 14px;border:none;background:transparent;font-size:13px;font-weight:${_lvTab===t?'700':'500'};color:${_lvTab===t?'var(--text)':'var(--text3)'};cursor:pointer;border-bottom:${_lvTab===t?'2px solid var(--text)':'2px solid transparent'};margin-bottom:-1px">${t==='log'?'Log leave':t==='records'?'Records':t==='handover'?'Handover':'Monthly summary'}</button>`).join('')}
   </div>`;
 
   let content='';
   if(_lvTab==='log') content=lvRenderLogForm();
   else if(_lvTab==='records') content=lvRenderRecords();
-  else if(_lvTab==='handover'&&CU.isAdmin) content=renderLeavePilot(ds(now()));
+  else if(_lvTab==='handover'&&lvCanOpenPilot()) content=renderLeavePilot(ds(now()));
   else content=lvRenderSummary();
 
   el.innerHTML=`<div class="page-header"><div class="page-title">Leave Tracker</div>${_lvTab==='records'?`<button class="btn success" onclick="lvExportCSV()">&#8595; Export CSV</button>`:_lvTab==='summary'?`<button class="btn success" onclick="lvExportSummaryCSV()">&#8595; Export CSV</button>`:''}</div>${tabBar}${content}`;
