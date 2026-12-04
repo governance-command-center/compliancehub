@@ -3508,7 +3508,6 @@ function renderDashboard(){
     </div>
     ${escBanner}${extHtml}
     ${quarterReminderBanner}
-    ${lvRenderDashboardCoverage(date)}
     ${metricsHTML(metrics)}
     ${pendingSec}
     ${buildDashboardOngoing(byS,date)}
@@ -3517,6 +3516,7 @@ function renderDashboard(){
     ${buildDashboardResponseStatus()}
     ${adminPersonalSec}
     ${memberPersonalSec}
+    ${lvRenderDashboardCoverage(date)}
     ${buildDashboardLeaveSummary()}
     ${buildDashboardNonCompliance()}
     ${buildActivityFeed()}`;
