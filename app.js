@@ -2407,7 +2407,8 @@ function ohViewButton(label,active,settings){
 function ohModeTabs(){
   return '<div aria-label="Order status view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
     ohViewButton('Today',ohMode==='today',{mode:'today'})+
-    ohViewButton('History',ohMode==='history',{mode:'history'})+'</div>';
+    ohViewButton('History',ohMode==='history',{mode:'history'})+
+    (CU?.isAdmin?ohViewButton('Member Compliance',ohMode==='compliance',{mode:'compliance'}):'')+'</div>';
 }
 
 function ohHistoryDates(anchor,period,today){
@@ -2432,6 +2433,88 @@ function ohHistoryValue(sheet,row,ri,status,day,cols,round){
   return Number(value);
 }
 
+
+let ohComplianceDate='', ohComplianceFilter=false;
+
+function ohComplianceDeadline(region,date,round){
+  const label=region==='VN'?OH_VN_DEADLINES[round]+' SGT':OH_DAILY_DEADLINE;
+  const [,hour,minute,period]=label.match(/^(\d+):(\d+) (AM|PM)/);
+  const hours=String(Number(hour)%12+(period==='PM'?12:0)).padStart(2,'0');
+  return Date.parse(date+'T'+hours+':'+minute+':00+08:00');
+}
+
+function ohMemberCompliance(tracker,date,asOf){
+  const members=new Map();
+  for(const region of OH_REGIONS){
+    const sheet=tracker.sheets?.[region];
+    if(!sheet)continue;
+    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
+    if(!cols.length)continue;
+    (sheet.rows||[]).forEach((row,index)=>{
+      const store=String(row?.[0]||'').trim();
+      const platform=ohPlatform(row);
+      if(!store||store.toUpperCase()==='TOTAL'||String(row[3]||'').toUpperCase()==='TOTAL'||
+        !aoRowIsActive(sheet,index)||!ohTracksPlatform(platform))return;
+      const member=String(row[2]||'').trim()||'Unassigned CDM';
+      if(!members.has(member))members.set(member,[]);
+      for(const round of ohRounds(region,date)){
+        const statuses=ohStatuses(platform,date);
+        const missing=statuses.filter(([id])=>ohHistoryValue(sheet,row,index,id,date,cols,round)===null);
+        const state=missing.length===0?'Complete':asOf<ohComplianceDeadline(region,date,round)?'Not yet due':
+          missing.length===statuses.length?'No inputs':'Incomplete';
+        members.get(member).push({store,region,platform:row[1],lead:row[3],round,state,missing});
+      }
+    });
+  }
+  return [...members].map(([member,checks])=>{
+    const count=state=>checks.filter(check=>check.state===state).length;
+    const complete=count('Complete'), incomplete=count('Incomplete'), blank=count('No inputs'), upcoming=count('Not yet due');
+    return {member,checks,complete,incomplete,blank,upcoming,followUp:incomplete+blank};
+  }).sort((a,b)=>b.followUp-a.followUp||a.member.localeCompare(b.member));
+}
+
+function ohDefaultComplianceDate(asOf,today,tracker){
+  const regions=OH_REGIONS.filter(region=>tracker.sheets?.[region]);
+  let day=new Date(today+'T12:00:00');
+  if(regions.some(region=>ohRounds(region,today).some(round=>asOf<ohComplianceDeadline(region,today,round)))){
+    day.setDate(day.getDate()-1);
+  }
+  while(day.getDay()%6===0)day.setDate(day.getDate()-1);
+  return ds(day);
+}
+
+function ohSetComplianceDate(value){
+  ohComplianceDate=value;
+  renderLiveTrackers();
+}
+
+function ohSetComplianceFilter(value){
+  ohComplianceFilter=value;
+  renderLiveTrackers();
+}
+
+function ohComplianceView(tracker){
+  const today=ohToday('SG'), asOf=now().getTime();
+  const date=ohComplianceDate&&ohComplianceDate<=today?ohComplianceDate:ohDefaultComplianceDate(asOf,today,tracker);
+  const members=ohMemberCompliance(tracker,date,asOf);
+  const visible=ohComplianceFilter?members.filter(row=>row.followUp):members;
+  const rows=visible.map(row=>{
+    const status=row.followUp?'Needs follow-up':row.upcoming?'Not yet due':'Compliant';
+    const details=row.checks.map(check=>'<li style="margin:6px 0">'+
+      escHtml([check.store,check.region,check.platform,check.lead?'Lead: '+check.lead:'',
+        ohRounds(check.region,date).length>1?ohRoundLabel(check.round):'',check.state].filter(Boolean).join(' · '))+
+      (check.missing.length?'<div style="color:var(--text3)">Missing: '+escHtml(check.missing.map(ohStatusLabel).join(', '))+'</div>':'')+
+      '</li>').join('');
+    return [row.member,...[row.checks.length,row.complete,row.incomplete,row.blank,row.upcoming,status].map(escHtml),
+      '<details style="text-align:left"><summary>View checks</summary><ul style="padding-left:16px">'+details+'</ul></details>'];
+  });
+  return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
+    '<label>Date <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="ohSetComplianceDate(this.value)"></label>'+
+    '<label><input type="checkbox" onchange="ohSetComplianceFilter(this.checked)"'+(ohComplianceFilter?' checked':'')+'> Needs follow-up only</label></div>'+
+    '<p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
+    (rows.length?ohHistoryTable('Member',[],rows,['Required checks','Complete','Incomplete','No inputs','Not yet due','Status','Stores']):
+      '<p>'+(members.length?'No members need follow-up for this date.':'No required checks for this date.')+'</p>')+'</div>';
+}
 
 function ohHistoryTable(firstLabel,statuses,rows,extraHeaders=[]){
   const cell=' style="text-align:center;padding:8px 10px;border:1px solid var(--border)"';
@@ -9028,6 +9111,10 @@ function buildTrackerContent(key){
       +(isDefaultWin?'':'<button onclick="frNavWeek(\''+kEscFr+'\',\''+sEscFr+'\','+(-_frExtra)+')" title="Collapse back to the default window" style="padding:4px 10px;border:1px solid var(--blue-mid);border-radius:20px;background:var(--blue-light);color:var(--blue);font-size:11px;font-weight:700;cursor:pointer;font-family:inherit">Today ⟳</button>')
       +(isDefaultWin?'':'<span style="font-size:10px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;padding:2px 8px;border-radius:20px">📌 Older weeks shown — view only, for reference</span>')
     +'</div>';
+  }
+  if(t.ohLinked&&ohMode==='compliance'){
+    if(CU?.isAdmin)return ohModeTabs()+ohComplianceView(t);
+    ohMode='today';
   }
   if(t.ohLinked&&!isAOExitedTab&&sh){
     const view=ohView(sh,_activeTrackerSheet);
