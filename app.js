@@ -1296,7 +1296,7 @@ function startApp(){
   fbListen('todAttendance',v=>{D.todAttendance=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('todOvertime',v=>{D.todOvertime=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('auditLog',v=>{D.auditLog=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='audit')renderAudit();if(_curPage==='my-tasks')renderMyTasks();if(_curPage==='incidents')renderIncidents();});
-  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();});
+  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();if(_curPage==='dashboard')renderDashboard();});
   fbListen('weeklyReports',v=>{D.weeklyReports=v?Object.entries(v).map(([k,r])=>({...r,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='incidents')renderIncidents();if(_curPage==='reports')renderReports();if(_curPage==='my-tasks')renderMyTasks();});
   // Personal tasks — scoped to current user; admin sees all users' personal tasks
   if(!CU.isAdmin){
@@ -3052,8 +3052,8 @@ function buildDashboardLeaveSummary(){
   }
   // Sort so anyone with a pending handover/briefing (the ones to chase) floats up.
   const enriched=rows.map(e=>{
-    const pending=(e.handover==='Pending')||(e.briefing==='Pending');
-    return{e,pending,buddy:buddyDisplay(e)};
+    const pending=e.coverage?lvCoverageStatus(e)!=='Acknowledged':!buddyDisplay(e)||e.handover==='Pending'||e.briefing==='Pending';
+    return{e,pending,buddy:(D.members||[]).find(m=>m.username===lvBuddy(e))?.name||buddyDisplay(e)};
   }).sort((a,b)=>(b.pending?1:0)-(a.pending?1:0));
   const chaseCount=enriched.filter(x=>x.pending).length;
 
@@ -3233,6 +3233,7 @@ function renderDashboard(){
     ${buildDashboardResponseStatus()}
     ${adminPersonalSec}
     ${memberPersonalSec}
+    ${buildDashboardBuddyCoverage(date)}
     ${buildDashboardLeaveSummary()}
     ${buildDashboardNonCompliance()}
     ${buildActivityFeed()}`;
@@ -12854,6 +12855,122 @@ function lvTypeBadge(type){
 function lvStatusClass(s){return s==='Done'?'sd-d':s==='Pending'?'sd-p':'sd-ne';}
 function lvStatusTextClass(s){return s==='Done'?'mc-green':s==='Pending'?'mc-red':'';}
 
+function lvOwner(e){
+  return e.ownerUsername || (D.members||[]).find(m=>m.name===e.cdm)?.username || '';
+}
+
+function lvBuddy(e){
+  if(e.buddyUsername)return e.buddyUsername;
+  const members=D.members||[];
+  return members.find(m=>m.name===e.buddy)?.username ||
+    members.find(m=>m.username===lvOwner(e))?.buddy || '';
+}
+
+function lvCanReadHandover(e){
+  if(CU.isAdmin||lvOwner(e)===CU.username||lvBuddy(e)===CU.username)return true;
+  return isLead()&&(D.members||[]).some(m=>m.username===lvOwner(e)&&m.reportsTo===CU.username);
+}
+
+function lvAcknowledged(e){
+  return !!e.coverage?.revision && e.coverage.revision===e.coverageAck?.revision &&
+    lvBuddy(e)===e.coverageAck?.by;
+}
+
+function lvCoverageStatus(e){
+  if(!lvBuddy(e))return 'No buddy assigned';
+  if(!e.coverage)return 'Handover pending';
+  if(lvCoverageConflict(e))return 'Buddy also on leave';
+  return lvAcknowledged(e)?'Acknowledged':'Awaiting acknowledgment';
+}
+
+function lvCoverageConflict(e,day){
+  const buddy=lvBuddy(e);
+  if(!buddy)return false;
+  const sameMonth=(D.leaves||[]).filter(other=>other.month===e.month&&lvOwner(other)===buddy);
+  const [month,year]=e.month.split(' ');
+  const days=new Date(Number(year),LV_MONTHS.indexOf(month)+1,0).getDate();
+  const covered=(d)=>lvEntryCoversDay(e,d,days)&&sameMonth.some(other=>
+    lvEntryCoversDay(other,d,days)&&
+    !(e.type==='HD1'&&other.type==='HD2')&&!(e.type==='HD2'&&other.type==='HD1'));
+  return day?covered(day):Array.from({length:days},(_,i)=>i+1).some(covered);
+}
+
+function lvRenderHandover(e){
+  if(!lvCanReadHandover(e))return '—';
+  const coverage=e.coverage||{};
+  const editor=lvOwner(e)===CU.username||CU.isAdmin;
+  const reviewer=lvBuddy(e)===CU.username&&lvOwner(e)!==CU.username;
+  return `<details><summary>${lvCoverageStatus(e)}</summary>
+    <div style="min-width:280px;padding:8px 0">
+      ${editor?`<form onsubmit="lvSaveHandover(event,'${e._key}')">
+        <label class="flabel">Stores and regions<textarea class="finput nb" name="stores" required maxlength="1000">${lvText(coverage.stores)}</textarea></label>
+        <label class="flabel">Tasks and deadlines<textarea class="finput nb" name="tasks" required maxlength="4000" placeholder="List each task, due date or recurrence, and time zone.">${lvText(coverage.tasks)}</textarea></label>
+        <label class="flabel">Open issues and supporting links<textarea class="finput nb" name="notes" maxlength="4000">${lvText(coverage.notes)}</textarea></label>
+        <label class="flabel">Calendar invite link<input class="finput nb" type="url" name="invite" value="${lvText(coverage.invite)}"/></label>
+        <button class="btn sm primary" type="submit">${e.coverage?'Update handover':'Submit handover'}</button>
+      </form>`:`<div><strong>Stores and regions</strong><div>${escHtml(coverage.stores||'—')}</div></div>
+        <div><strong>Tasks and deadlines</strong><div>${escHtml(coverage.tasks||'—')}</div></div>
+        <div><strong>Open issues and supporting links</strong><div>${escHtml(coverage.notes||'—')}</div></div>
+        <div><strong>Calendar invite link</strong><div>${escHtml(coverage.invite||'—')}</div></div>`}
+      ${reviewer&&e.coverage&&!lvAcknowledged(e)?`<button class="btn sm primary" onclick="lvAcknowledge('${e._key}')">Acknowledge handover</button>`:''}
+      ${lvAcknowledged(e)?`<div>Acknowledged ${new Date(e.coverageAck.at).toLocaleString('en-SG',{timeZone:'Asia/Singapore'})} SGT</div>`:''}
+    </div></details>`;
+}
+
+function lvText(value){
+  return escHtml(value||'').replace(/<br>/g,'\n');
+}
+
+async function lvSaveHandover(event,key){
+  event.preventDefault();
+  const e=(D.leaves||[]).find(row=>row._key===key);
+  if(!e||(!CU.isAdmin&&lvOwner(e)!==CU.username))return;
+  const fields=new FormData(event.currentTarget);
+  const stores=fields.get('stores').trim(),tasks=fields.get('tasks').trim();
+  if(!stores||!tasks){toast('Enter the covered stores and tasks');return;}
+  const coverage={
+    stores,tasks,notes:fields.get('notes').trim(),invite:fields.get('invite').trim(),
+    revision:crypto.randomUUID(),submittedBy:CU.username,submittedAt:Date.now()
+  };
+  try{
+    const result=await fbRef('leaves/'+key).transaction(current=>{
+      if(!current||(!CU.isAdmin&&lvOwner(current)!==CU.username)||
+         current.coverage?.revision!==e.coverage?.revision)return;
+      return {...current,ownerUsername:lvOwner(current),buddyUsername:lvBuddy(current),coverage};
+    });
+    toast(result.committed?'Handover submitted':'The record changed. Reopen it and try again.');
+  }catch(error){toast('Could not save the handover');}
+}
+
+async function lvAcknowledge(key){
+  const e=(D.leaves||[]).find(row=>row._key===key);
+  if(!e?.coverage||lvBuddy(e)!==CU.username||lvOwner(e)===CU.username)return;
+  try{
+    const result=await fbRef('leaves/'+key).transaction(current=>{
+      if(!current||current.coverage?.revision!==e.coverage.revision||
+         lvBuddy(current)!==CU.username||lvAcknowledged(current))return;
+      return {...current,coverageAck:{revision:e.coverage.revision,by:CU.username,at:Date.now()}};
+    });
+    toast(result.committed?'Handover acknowledged':'The record changed. Review the current handover.');
+  }catch(error){toast('Could not acknowledge the handover');}
+}
+
+function buildDashboardBuddyCoverage(date){
+  const [year,month,day]=date.split('-').map(Number);
+  const monthLabel=LV_MONTHS[month-1]+' '+year;
+  const rows=(D.leaves||[]).filter(e=>e.coverage&&e.month===monthLabel&&
+    lvEntryCoversDay(e,day,new Date(year,month,0).getDate())&&
+    (CU.isAdmin||lvBuddy(e)===CU.username||(isLead()&&lvCanReadHandover(e))));
+  if(!rows.length)return '';
+  return `<div class="panel"><h3>Leave coverage</h3>${rows.map(e=>{
+    const status=lvCoverageConflict(e,day)?'Buddy also on leave':
+      !lvBuddy(e)?'No buddy assigned':lvAcknowledged(e)?'Acknowledged':'Awaiting acknowledgment';
+    return `<div style="padding:8px 0"><strong>${escHtml(e.coverage.stores)}</strong>
+      <div>${escHtml(e.cdm)} · ${status}</div>
+      ${status==='Acknowledged'?`<div>${escHtml(e.coverage.tasks)}</div>`:''}</div>`;
+  }).join('')}<button class="btn sm" onclick="_lvTab='records';showPage('leaves')">Open leave records</button></div>`;
+}
+
 function renderLeaves(){
   const el=document.getElementById('pg-leaves');if(!el)return;
   const now_year=new Date().getFullYear();
@@ -12876,9 +12993,10 @@ function lvRenderLogForm(){
   const memOpts=mems.map(m=>`<option value="${m.name}">${m.name}${m.region?' ('+m.region+')':''}</option>`).join('');
   const buddyOpts='<option value="">— None —</option>'+mems.map(m=>`<option value="${m.name}">${m.name}</option>`).join('');
   const typeOpts=LV_TYPES.map(t=>`<option value="${t.v}">${t.l} (${t.v})</option>`).join('');
-  const statusOpts=LV_STATUSES.map(s=>`<option>${s}</option>`).join('');
+  const statusOpts=LV_STATUSES.map(s=>`<option${s==='Pending'?' selected':''}>${s}</option>`).join('');
   const yr=new Date().getFullYear();
-  const monthOpts=[yr-1,yr,yr+1].flatMap(y=>LV_MONTHS.map(m=>`<option>${m} ${y}</option>`)).join('');
+  const currentMonth=LV_MONTHS[now().getMonth()]+' '+now().getFullYear();
+  const monthOpts=[yr-1,yr,yr+1].flatMap(y=>LV_MONTHS.map(m=>`<option${m+' '+y===currentMonth?' selected':''}>${m} ${y}</option>`)).join('');
 
   return `<div class="panel">
     <div class="fg fg3">
@@ -12890,10 +13008,10 @@ function lvRenderLogForm(){
       <div><label class="flabel">Leave type</label><select class="finput nb" id="lv-f-type">${typeOpts}</select></div>
       <div><label class="flabel">No. of days</label><input class="finput nb" id="lv-f-days" type="number" min="0.5" step="0.5" value="1"/></div>
       <div><label class="flabel">Buddy</label><select class="finput nb" id="lv-f-buddy">${buddyOpts}</select></div>
-      <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts}</select></div>
+      
     </div>
     <div class="fg fg3">
-      <div><label class="flabel">Buddy briefing</label><select class="finput nb" id="lv-f-briefing">${statusOpts}</select></div>
+      
       <div><label class="flabel">Calendar invite</label><select class="finput nb" id="lv-f-cal">${statusOpts}</select></div>
       <div><label class="flabel">Remarks</label><input class="finput nb" id="lv-f-remarks" placeholder="Optional"/></div>
     </div>
@@ -12908,7 +13026,7 @@ function lvRenderLogForm(){
 function lvClearForm(){
   ['lv-f-date','lv-f-remarks'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const days=document.getElementById('lv-f-days');if(days)days.value='1';
-  ['lv-f-handover','lv-f-briefing','lv-f-cal'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='Done';});
+  const invite=document.getElementById('lv-f-cal');if(invite)invite.value='Pending';
 }
 
 async function lvSubmit(){
@@ -12919,21 +13037,23 @@ async function lvSubmit(){
   if(!date){toast('Please enter a leave date');return;}
   const mem=(D.members||[]).find(m=>m.name===cdm);
   const entry={
-    month,date,cdm,
+    month,date,cdm,ownerUsername:mem?.username||'',
+    buddyUsername:(D.members||[]).find(m=>m.name===document.getElementById('lv-f-buddy')?.value)?.username||mem?.buddy||'',
     region:mem?.region||'',
     type:document.getElementById('lv-f-type')?.value||'AL',
     days:parseFloat(document.getElementById('lv-f-days')?.value)||1,
     buddy:document.getElementById('lv-f-buddy')?.value||'',
-    handover:document.getElementById('lv-f-handover')?.value||'Done',
-    briefing:document.getElementById('lv-f-briefing')?.value||'Done',
+    handover:'Pending',
+    briefing:'Pending',
     cal:document.getElementById('lv-f-cal')?.value||'Done',
     remarks:document.getElementById('lv-f-remarks')?.value.trim()||'',
     ts:Date.now(),
     addedBy:CU.name,
   };
   await fbPush('leaves',entry);
-  lvClearForm();
-  toast('Leave entry added');
+  _lvTab='records';
+  renderLeaves();
+  toast('Leave entry added. Open its handover to enter coverage.');
 }
 
 async function lvDelete(key){
@@ -12943,6 +13063,8 @@ async function lvDelete(key){
 }
 
 async function lvUpdateStatus(key,field,val){
+  const e=(D.leaves||[]).find(row=>row._key===key);
+  if(!e||field!=='cal'||(!CU.isAdmin&&lvOwner(e)!==CU.username)||!LV_STATUSES.includes(val))return;
   await fbUpd('leaves/'+key,{[field]:val});
   toast('Status updated');
 }
@@ -12952,7 +13074,10 @@ function lvFiltered(){
     if(_lvFltRegion&&e.region!==_lvFltRegion)return false;
     if(_lvFltMonth&&e.month!==_lvFltMonth)return false;
     if(_lvFltType&&e.type!==_lvFltType)return false;
-    if(_lvFltStatus&&e.handover!==_lvFltStatus&&e.briefing!==_lvFltStatus&&e.cal!==_lvFltStatus)return false;
+    const handoverStatus=e.coverage?(lvCoverageStatus(e)==='Acknowledged'?'Done':'Pending'):e.handover;
+    const statuses=[handoverStatus,e.cal];
+    if(!e.coverage)statuses.push(e.briefing);
+    if(_lvFltStatus&&!statuses.includes(_lvFltStatus))return false;
     if(_lvSearch&&!e.cdm.toLowerCase().includes(_lvSearch.toLowerCase()))return false;
     return true;
   });
@@ -12961,7 +13086,7 @@ function lvFiltered(){
 function lvRenderRecords(){
   const rows=lvFiltered();
   const totalDays=rows.reduce((s,e)=>s+(parseFloat(e.days)||0),0);
-  const pending=rows.filter(e=>e.handover==='Pending'||e.briefing==='Pending'||e.cal==='Pending').length;
+  const pending=rows.filter(e=>(e.coverage?lvCoverageStatus(e)!=='Acknowledged':e.handover==='Pending'||e.briefing==='Pending')||e.cal==='Pending').length;
   const unique=new Set(rows.map(e=>e.cdm)).size;
 
   const yr=new Date().getFullYear();
@@ -12999,17 +13124,16 @@ function lvRenderRecords(){
     <td><span class="lv-region">${e.region||'—'}</span></td>
     <td>${lvTypeBadge(e.type)}</td>
     <td style="text-align:center">${e.days}</td>
-    <td style="color:var(--text3);white-space:nowrap">${e.buddy||'—'}</td>
-    <td>${stSelect(e._key,'handover',e.handover)}</td>
-    <td>${stSelect(e._key,'briefing',e.briefing)}</td>
-    <td>${stSelect(e._key,'cal',e.cal)}</td>
+    <td style="color:var(--text3);white-space:nowrap">${escHtml((D.members||[]).find(m=>m.username===lvBuddy(e))?.name||e.buddy||'—')}</td>
+    <td>${lvRenderHandover(e)}</td>
+    <td>${CU.isAdmin||lvOwner(e)===CU.username?stSelect(e._key,'cal',e.cal):escHtml(e.cal||'—')}</td>
     <td style="color:var(--text3);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.remarks||'—'}</td>
     ${CU.isAdmin?`<td><button class="btn sm del" onclick="lvDelete('${e._key}')">Delete</button></td>`:'<td></td>'}
-  </tr>`).join(''):`<tr><td colspan="12" class="empty-state">No entries found.</td></tr>`;
+  </tr>`).join(''):`<tr><td colspan="11" class="empty-state">No entries found.</td></tr>`;
 
   return `${filters}${metrics}<div class="tbl-wrap"><table><thead><tr>
     <th>Month</th><th>Leave date</th><th>CDM name</th><th>Region</th><th>Type</th><th>Days</th>
-    <th>Buddy</th><th>Handover</th><th>Briefing</th><th>Cal invite</th><th>Remarks</th><th></th>
+    <th>Buddy</th><th>Handover</th><th>Calendar invite</th><th>Remarks</th><th></th>
   </tr></thead><tbody>${tbody}</tbody></table></div>`;
 }
 
@@ -13077,8 +13201,8 @@ function lvEntryCoversDay(e,day,dim){
 
 function lvExportCSV(){
   const rows=lvFiltered();
-  const header='Month,Leave Date,CDM Name,Region,Leave Type,No. of Days,Buddy,Handover Document,Buddy Briefing,Calendar Invite,Remarks';
-  const csv=[header,...rows.map(e=>[e.month,e.date,e.cdm,e.region,e.type,e.days,e.buddy,e.handover,e.briefing,e.cal,e.remarks].map(v=>`"${String(v||'').replace(/"/g,'""')}"`).join(','))].join('\n');
+  const header='Month,Leave Date,CDM Name,Region,Leave Type,No. of Days,Buddy,Handover Status,Legacy Buddy Briefing,Calendar Invite,Remarks';
+  const csv=[header,...rows.map(e=>[e.month,e.date,e.cdm,e.region,e.type,e.days,e.buddy,e.coverage?lvCoverageStatus(e):e.handover,e.coverage?'':e.briefing,e.cal,e.remarks].map(v=>`"${String(v||'').replace(/"/g,'""')}"`).join(','))].join('\n');
   lvDownload('leave_monitoring_'+(_lvFltMonth||'all')+'.csv',csv,'text/csv');
   toast('Exported!');
 }
