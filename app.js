@@ -2425,7 +2425,7 @@ function ohHistoryDates(anchor,period,today){
   for(const day=new Date(start);day<end;day.setDate(day.getDate()+1)){
     const iso=ds(day);
     if(iso>today)break;
-    if(day.getDay()%6!==0)days.push(iso);
+    days.push(iso);
   }
   return days;
 }
@@ -2452,7 +2452,6 @@ function ohMemberCompliance(tracker,date,asOf){
     const sheet=tracker.sheets?.[region];
     if(!sheet)continue;
     const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
-    if(!cols.length)continue;
     (sheet.rows||[]).forEach((row,index)=>{
       const store=String(row?.[0]||'').trim();
       const platform=ohPlatform(row);
@@ -2486,7 +2485,6 @@ function ohDefaultComplianceDate(asOf,today,tracker){
   if(regions.some(region=>ohRounds(region,today).some(round=>asOf<ohComplianceDeadline(region,today,round)))){
     day.setDate(day.getDate()-1);
   }
-  while(day.getDay()%6===0)day.setDate(day.getDate()-1);
   return ds(day);
 }
 
@@ -2650,7 +2648,8 @@ function ohVisibleRow(row,view){
 }
 function ohColumn(status,date,cols,round=0){
   if(round>0)return 'check'+(round+1)+'_'+status+'-'+date;
-  return typeof status==='number'?cols[status]:status+'-'+date;
+  // Preserve existing weekday indices. Dates without a legacy column use date-keyed counts.
+  return (typeof status==='number'?cols[status]:undefined)??(status+'-'+date);
 }
 function ohReadCount(sheet,row,ri,status,date,cols,round){
   const column=ohColumn(status,date,cols,round);
@@ -2877,7 +2876,7 @@ async function ohImportExcel(button){
 }
 
 // Dashboard progress for one date, computed from the tracker inputs (same rules as AO).
-// Returns null when there is nothing to report (no tracker, future date, weekend, no brands).
+// Returns null when there is nothing to report (no tracker, future date, no brands).
 function ohDashboard(date){
   const t=ohTracker();
   if(!t||!date)return null;
@@ -2887,7 +2886,6 @@ function ohDashboard(date){
   OH_REGIONS.forEach(function(key){
     const sh=t.sheets&&t.sheets[key];if(!sh||date>ohToday(key))return;
     const cols=aoFindDateCols(sh.row0||[],date,sh.row1||[]);
-    if(!cols.length)return; // weekend
     const rows=sh.rows||[];
     let n=0,f=0;
     const platforms=new Map();
@@ -9825,16 +9823,17 @@ async function aoSetSelectedToZero(trackerKey,sheetKey){
   const rows=sheet.rows;
   const nowT=now(),todayStr=ds(nowT);
   const dowToday=nowT.getDay();
-  if(dowToday===0||dowToday===6){toast('No editable column today (weekend).');return;}
+  if(!t.ohLinked&&(dowToday===0||dowToday===6)){toast('No editable column today (weekend).');return;}
   // Use the shared helper (same week-block-aware formula as everywhere else) instead of a
   // separate copy of this logic, so the two can never drift out of sync again.
   let editableCols=aoFindTodayCols(sheet);
   if(t.ohLinked){
     const {platform}=ohView(sheet,sheetKey);
-    const date=ds(now());
+    const date=ohToday(sheetKey);
     const statuses=ohStatuses(platform,date);
     const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
-    editableCols=cols.length?statuses.map(function(x){return ohColumn(x[0],date,cols);}):[];
+    const round=ohRounds(sheetKey,date).at(-1);
+    editableCols=statuses.map(([status])=>ohColumn(status,date,cols,round));
   }
   if(!editableCols.length){toast('No editable column found for today.');return;}
   // Ownership guard: same rule as single-cell edits (ltUpdateCell) — a non-admin may only
@@ -9907,10 +9906,11 @@ async function aoClearSelectedToday(trackerKey,sheetKey){
   let editableCols=aoFindTodayCols(sheet);
   if(t.ohLinked){
     const {platform}=ohView(sheet,sheetKey);
-    const date=ds(now());
+    const date=ohToday(sheetKey);
     const statuses=ohStatuses(platform,date);
     const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
-    editableCols=cols.length?statuses.map(function(x){return ohColumn(x[0],date,cols);}):[];
+    const round=ohRounds(sheetKey,date).at(-1);
+    editableCols=statuses.map(([status])=>ohColumn(status,date,cols,round));
   }
   if(!editableCols.length){toast('No editable column found for today.');return;}
   const path='trackers/'+trackerKey+'/sheets/'+sheetKey;
@@ -10155,12 +10155,12 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   const _aoWo=view?0:(_aoWeekOffset[aoWeekOffsetKey(trackerKey,sheetKey)]||0);
   const isRefWeek=_aoWo!==0;
 
-  // Build Mon-Fri of the viewed week (current week when offset is 0)
+  // Order Status runs daily. Abnormal Orders keeps the existing weekday schedule.
   const weekDates=[];
   const mon=new Date(nowT);
   mon.setDate(nowT.getDate()-(nowT.getDay()===0?6:nowT.getDay()-1)+_aoWo*7);
   mon.setHours(0,0,0,0);
-  for(let i=0;i<5;i++){const d=new Date(mon);d.setDate(mon.getDate()+i);weekDates.push(ds(d));}
+  for(let i=0;i<(view?7:5);i++){const d=new Date(mon);d.setDate(mon.getDate()+i);weekDates.push(ds(d));}
 
   const maxCol=Math.max((row0||[]).length,(row1||[]).length);
   // Status is a VIRTUAL fixed column (index 4 in the display list) — it is not backed by the
@@ -10185,8 +10185,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
     const isPast=colDateStr&&colDateStr<todayStr&&!isToday;
     const isFuture=colDateStr&&colDateStr>todayStr;
     const isCurrentWeek=weekDates.includes(colDateStr);
-    // Only show current week Mon-Fri + past cols, skip weekends
-    if(isWeekend)continue;
+    if(isWeekend&&!view)continue;
     // Only show columns that belong to the target week
     if(colDateStr&&!weekDates.includes(colDateStr))continue;
     dateCols.push({ci,h0,h1a,h1b,isToday,isPast,isFuture,isCurrentWeek:weekDates.includes(colDateStr),colDateStr});
@@ -10240,6 +10239,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
 
   dateCols.forEach(dc=>{
     dc.statuses=view?ohStatuses(view.platform,dc.colDateStr):[[0,dc.h1a],[1,dc.h1b]];
+    if(view)dc.orderColumns=aoFindDateCols(row0,dc.colDateStr,row1);
   });
   const splitHeaders=dateCols.some(dc=>dc.statuses.some(([, ,group])=>group));
   const headerRows=splitHeaders?3:2;
@@ -10440,7 +10440,8 @@ function buildAOTable(trackerKey,sheetKey,sheet){
     // Date cols
     dateCols.forEach(function(dc){
       const round=view?ohRounds(sheetKey,dc.colDateStr).at(-1):0;
-      const columns=dc.statuses.map(([id])=>ohColumn(id,dc.colDateStr,[dc.ci,dc.ci+1],round));
+      const baseCols=view?dc.orderColumns:[dc.ci,dc.ci+1];
+      const columns=dc.statuses.map(([id])=>ohColumn(id,dc.colDateStr,baseCols,round));
       columns.forEach(function(c,index){
         const isLeft=index===0;
         const bl=isLeft?'border-left:2px solid var(--blue-mid);':'';
