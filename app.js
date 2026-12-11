@@ -1180,7 +1180,7 @@ async function doLogin(){
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){closeLeavePilot();lvDashboardListener?.();lvDashboardListener=null;lvDashboardHandover=null;if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){closeLeavePilot();lvDashboardListener?.();lvDashboardListener=null;lvDashboardHandover=null;lvCoverageCompletion={};if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
   if(!CU||CU.mustChangePassword)return;
@@ -3011,20 +3011,20 @@ function buildOrderHealthDashboardRow(progress,date){
     <td style="width:16%">${rateBarHtml(pct)}<div style="font-size:10px;color:var(--text3)">${done}/${total} brands complete</div></td>
   </tr>`;
 }
-function dashTaskTableHead(){
-  return '<thead><tr><th style="width:32%">Task</th><th style="width:13%;text-align:center">Task Date</th><th style="width:13%;text-align:center">Deadline</th><th style="width:18%">Assigned</th><th style="width:12%;text-align:center">Status</th><th style="width:16%">Completion</th></tr></thead>';
+function dashTaskTableHead(showAssigned=true){
+  return `<thead><tr><th style="width:32%">Task</th><th style="width:13%;text-align:center">Task Date</th><th style="width:10%;text-align:center">Deadline</th><th style="width:20%">${showAssigned?'Assigned':''}</th><th style="width:10%;text-align:center">Status</th><th style="width:15%">Completion</th></tr></thead>`;
 }
 function buildDashboardOngoing(byS,date){
   const list=byS.Ongoing||[];if(!list.length)return'';
-  return `<h3 style="font-size:16px;margin:16px 0 8px">In progress <span style="color:var(--text3);font-weight:500">(${list.length})</span></h3><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
+  return `<h3 style="font-size:16px;margin:16px 0 8px">In progress <span style="color:var(--text3);font-weight:500">(${list.length})</span></h3><div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
 }
 function buildDashboardCompleted(byS,date){
   const list=byS.Done||[];if(!list.length)return'';
-  return `<div class="section-hdr sh-green">Completed <span style="opacity:.7">(${list.length})</span></div><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
+  return `<div class="section-hdr sh-green">Completed <span style="opacity:.7">(${list.length})</span></div><div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
 }
 function buildDashboardNeedsExtension(byS,date){
   const list=byS['Needs Extension']||[];if(!list.length)return'';
-  return `<div class="section-hdr sh-teal">Needs Extension <span style="opacity:.7">(${list.length})</span></div><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
+  return `<div class="section-hdr sh-teal">Needs Extension <span style="opacity:.7">(${list.length})</span></div><div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(list,date)}</tbody></table></div>`;
 }
 
 // ── DASHBOARD ──
@@ -3287,6 +3287,7 @@ async function acknowledgeLeavePilot(){
 }
 
 let lvDashboardHandover=null;
+let lvCoverageCompletion={};
 let lvDashboardListener=null;
 let lvFirestoreLoading=null;
 let lvPilotAuthLoading=null;
@@ -3331,6 +3332,11 @@ async function lvWatchDashboardCoverage(){
   try{
     await lvLoadFirestore();
     if(CU!==owner||lvDashboardListener)return;
+    fbListen('leavePilotCompletion', value=>{
+      if(CU!==owner)return;
+      lvCoverageCompletion=value||{};
+      if(_curPage==='dashboard')renderDashboard();
+    });
     lvDashboardListener=firebase.firestore().doc('leaveHandoverPilot/vhino').onSnapshot(snapshot=>{
       if(CU!==owner)return;
       lvDashboardHandover=snapshot.data()||null;
@@ -3348,7 +3354,26 @@ async function lvWatchDashboardCoverage(){
 
 function lvDashboardTasks(row,date){
   if(!row||date<row.date||date>(row.endDate||row.date))return [];
-  return lvPilotTaskEntries(row.tasks).filter(task=>!task.dueDate||task.dueDate===date);
+  return lvPilotTaskEntries(row.tasks).map((task,index)=>({...task,index}))
+    .filter(task=>!task.dueDate||task.dueDate===date);
+}
+
+async function lvMarkCoverageDone(button){
+  const row=lvDashboardHandover;
+  const date=button.dataset.date;
+  const index=Number(button.dataset.index);
+  if(!CU?.isAdmin||!row||firebase.auth().currentUser?.uid!==LV_PILOT_ADMIN_UID||
+    row.revision!==button.dataset.revision||
+    !lvDashboardTasks(row,date).some(task=>task.index===index))return;
+  button.disabled=true;
+  try{
+    await fbSet(`leavePilotCompletion/${row.revision}/${date}/${index}`,true);
+  }catch(error){
+    toast('Could not save task completion. Try again.');
+  }finally{
+    setSyncing(0);
+    button.disabled=false;
+  }
 }
 
 function lvRenderDashboardCoverage(date){
@@ -3356,14 +3381,25 @@ function lvRenderDashboardCoverage(date){
   if(!CU.isAdmin||!row)return '';
   const pending=row.acknowledgedRevision!==row.revision;
   const tasks=lvDashboardTasks(row,date);
-  if(!tasks.length&&!(pending&&date<= (row.endDate||row.date)))return '';
-  return `<section class="panel" style="margin-bottom:14px"><h3>Leave coverage</h3>
-    <p>Covering for Vhino · ${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` to ${escHtml(row.endDate)}`:''}
-    ${pending?' · <strong>Awaiting acknowledgment</strong>':''}</p>
-    ${tasks.length?`<div class="tbl-wrap"><table><thead><tr><th>Task</th><th>Store or scope</th><th>Deadline</th></tr></thead><tbody>
-    ${tasks.map(({task,store,deadline})=>`<tr><td>${escHtml(task)}</td><td>${escHtml(store||'—')}</td><td>${escHtml(deadline||'—')}</td></tr>`).join('')}
+  if(!tasks.length&&!(pending&&date<=(row.endDate||row.date)))return '';
+  const completion=lvCoverageCompletion[row.revision]?.[date]||{};
+  const done=tasks.filter(task=>completion[task.index]===true).length;
+  const dateLabel=new Date(date+'T12:00:00').toLocaleDateString('en-PH',{weekday:'short',month:'short',day:'numeric'});
+  return `<section style="margin:16px 0">
+    <h3 style="font-size:16px;margin:0 0 8px">Leave coverage</h3>
+    <p style="margin:0 0 8px">Covering for Vhino · ${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` to ${escHtml(row.endDate)}`:''}
+    ${pending?' · <strong>Awaiting acknowledgment</strong>':''}
+    ${tasks.length?` · <strong>${done} of ${tasks.length} tasks done · ${Math.round(done/tasks.length*100)}%</strong>`:''}</p>
+    ${tasks.length?`<div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead(false)}<tbody>
+    ${tasks.map(({task,store,deadline,index})=>{
+      const completed=completion[index]===true;
+      return `<tr><td><strong>${escHtml(task)}</strong>${store?`<div style="color:var(--text3);font-size:11px">${escHtml(store)}</div>`:''}</td>
+        <td style="text-align:center">${escHtml(dateLabel)}</td><td style="text-align:center">${escHtml(deadline||'—')}</td><td></td>
+        <td style="text-align:center">${completed?'Done':`<button class="btn sm" data-date="${date}" data-index="${index}" data-revision="${escHtml(row.revision)}" onclick="lvMarkCoverageDone(this)">Mark done</button><div>Pending</div>`}</td>
+        <td>${completed?'100%':'0%'}</td></tr>`;
+    }).join('')}
     </tbody></table></div>`:''}
-    <button class="btn sm" onclick="_lvTab='handover';showPage('leaves')">View handover</button>
+    ${pending?`<button class="btn sm" style="margin-top:8px" onclick="_lvTab='handover';showPage('leaves')">View handover</button>`:''}
   </section>`;
 }
 
@@ -3473,7 +3509,7 @@ function renderDashboard(){
   const active=[...byS.Pending,...byS.Ongoing,...byS['Needs Extension']];
   const actionNeeded=active.filter(t=>t._carryOrigin).sort((a,b)=>a._carryOrigin.localeCompare(b._carryOrigin))
     .concat(byS.Pending.filter(t=>!t._carryOrigin));
-  const actionSec=actionNeeded.length?`<section style="margin:0 0 16px"><h3 style="font-size:16px;margin:0 0 8px">Action needed <span style="color:var(--text3);font-weight:500">(${actionNeeded.length})</span></h3><div class="tbl-wrap"><table>${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(actionNeeded,date)}</tbody></table></div></section>`:'';
+  const actionSec=actionNeeded.length?`<section style="margin:0 0 16px"><h3 style="font-size:16px;margin:0 0 8px">Action needed <span style="color:var(--text3);font-weight:500">(${actionNeeded.length})</span></h3><div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(actionNeeded,date)}</tbody></table></div></section>`:'';
   const inProgress={...byS,Ongoing:byS.Ongoing.filter(t=>!t._carryOrigin),'Needs Extension':byS['Needs Extension'].filter(t=>!t._carryOrigin)};
 
   // Include personal tasks in admin dashboard — show all users' personal tasks
