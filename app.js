@@ -13206,7 +13206,7 @@ function lvRenderLogForm(){
       <div><label class="flabel">Leave type</label><select class="finput nb" id="lv-f-type">${typeOpts}</select></div>
       <div><label class="flabel">No. of days</label><input class="finput nb" id="lv-f-days" type="number" min="0.5" step="0.5" value="1"/></div>
       <div><label class="flabel">Buddy</label><select class="finput nb" id="lv-f-buddy">${buddyOpts}</select></div>
-      <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts}</select></div>
+      <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts.replace('<option>Pending</option>', '<option selected>Pending</option>')}</select></div>
     </div>
     <div class="fg fg3">
       <div><label class="flabel">Buddy briefing</label><select class="finput nb" id="lv-f-briefing">${statusOpts}</select></div>
@@ -13224,7 +13224,8 @@ function lvRenderLogForm(){
 function lvClearForm(){
   ['lv-f-date','lv-f-remarks'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const days=document.getElementById('lv-f-days');if(days)days.value='1';
-  ['lv-f-handover','lv-f-briefing','lv-f-cal'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='Done';});
+  const handover=document.getElementById('lv-f-handover');if(handover)handover.value='Pending';
+  ['lv-f-briefing','lv-f-cal'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='Done';});
 }
 
 async function lvSubmit(){
@@ -13240,7 +13241,7 @@ async function lvSubmit(){
     type:document.getElementById('lv-f-type')?.value||'AL',
     days:parseFloat(document.getElementById('lv-f-days')?.value)||1,
     buddy:document.getElementById('lv-f-buddy')?.value||'',
-    handover:document.getElementById('lv-f-handover')?.value||'Done',
+    handover:document.getElementById('lv-f-handover')?.value||'Pending',
     briefing:document.getElementById('lv-f-briefing')?.value||'Done',
     cal:document.getElementById('lv-f-cal')?.value||'Done',
     remarks:document.getElementById('lv-f-remarks')?.value.trim()||'',
