@@ -759,7 +759,8 @@ button:focus-visible, a:focus-visible {
 .dash-metric{font-size:32px;line-height:1.15}
 .dash-card-caption{font-size:12px;color:var(--text2);margin:4px 0 10px}
 .dash-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.dash-counts>div{overflow-wrap:anywhere}
+.dash-counts>div{display:flex;flex-direction:column;justify-content:space-between;gap:4px;min-width:0;overflow-wrap:anywhere}
+.dash-counts>div>strong{line-height:1.15}
 .dash-sidebar{display:grid;gap:12px}
 .dash-sidebar .panel{margin:0;padding:14px}
 .dash-sidebar p,.dash-sidebar li,.dash-sidebar a{font-size:12px}
