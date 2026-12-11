@@ -1229,7 +1229,7 @@ function startApp(){
     _extListenerInit=true;
     D.extRequests=nv;if(_curPage==='dashboard')renderDashboard();
   });
-  fbListen('incidents',v=>{D.incidents=v?Object.entries(v).map(([k,i])=>({...i,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='incidents')renderIncidents();const open=D.incidents.filter(i=>i.status==='Open').length;const btn=document.getElementById('ntab-incidents');if(btn)btn.style.setProperty('--dot','block');});
+  fbListen('incidents',v=>{D.incidents=v?Object.entries(v).map(([k,i])=>({...i,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='incidents')renderIncidents();else if(_curPage==='dashboard'&&CU?.isAdmin)renderDashboard();const open=D.incidents.filter(i=>i.status==='Open').length;const btn=document.getElementById('ntab-incidents');if(btn)btn.style.setProperty('--dot','block');});
   // Non-compliance registry: overdue/failed tasks land here for admin review instead of being
   // auto-pushed straight into the incident log. Admin decides per-entry whether to send to Incidents.
   fbListen('nonCompliance',v=>{
@@ -1297,7 +1297,7 @@ function startApp(){
   fbListen('todAttendance',v=>{D.todAttendance=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('todOvertime',v=>{D.todOvertime=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('auditLog',v=>{D.auditLog=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='audit')renderAudit();if(_curPage==='my-tasks')renderMyTasks();if(_curPage==='incidents')renderIncidents();});
-  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();});
+  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();else if(_curPage==='dashboard'&&CU?.isAdmin)renderDashboard();});
   fbListen('weeklyReports',v=>{D.weeklyReports=v?Object.entries(v).map(([k,r])=>({...r,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='incidents')renderIncidents();if(_curPage==='reports')renderReports();if(_curPage==='my-tasks')renderMyTasks();});
   // Personal tasks — scoped to current user; admin sees all users' personal tasks
   if(!CU.isAdmin){
