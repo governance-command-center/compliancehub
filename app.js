@@ -13335,21 +13335,19 @@ function lvRenderLogForm(){
   const memOpts=mems.map(m=>`<option value="${m.name}">${m.name}${m.region?' ('+m.region+')':''}</option>`).join('');
   const buddyOpts='<option value="">— None —</option>'+mems.map(m=>`<option value="${m.name}">${m.name}</option>`).join('');
   const typeOpts=LV_TYPES.map(t=>`<option value="${t.v}">${t.l} (${t.v})</option>`).join('');
-  const statusOpts=LV_STATUSES.map(s=>`<option>${s}</option>`).join('');
-  const yr=new Date().getFullYear();
-  const monthOpts=[yr-1,yr,yr+1].flatMap(y=>LV_MONTHS.map(m=>`<option>${m} ${y}</option>`)).join('');
+  const statusOpts=LV_STATUSES.map(s=>`<option${s==='Pending'?' selected':''}>${s}</option>`).join('');
 
   return `<div class="panel">
     <div class="fg fg3">
-      <div><label class="flabel">Month</label><select class="finput nb" id="lv-f-month">${monthOpts}</select></div>
-      <div><label class="flabel">Leave date(s)</label><input class="finput nb" id="lv-f-date" placeholder="e.g. Jan 2 or Jan 2–5 or Jan 9 &amp; 16"/></div>
+      <div><label class="flabel" for="lv-f-from">Leave from</label><input class="finput nb" id="lv-f-from" type="date" required onchange="lvSetLeaveEndMinimum()"/></div>
+      <div><label class="flabel" for="lv-f-to">Leave to</label><input class="finput nb" id="lv-f-to" type="date"/></div>
       <div><label class="flabel">CDM name</label><select class="finput nb" id="lv-f-cdm"><option value="">— Select member —</option>${memOpts}</select></div>
     </div>
     <div class="fg fg4">
       <div><label class="flabel">Leave type</label><select class="finput nb" id="lv-f-type">${typeOpts}</select></div>
       <div><label class="flabel">No. of days</label><input class="finput nb" id="lv-f-days" type="number" min="0.5" step="0.5" value="1"/></div>
       <div><label class="flabel">Buddy</label><select class="finput nb" id="lv-f-buddy">${buddyOpts}</select></div>
-      <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts.replace('<option>Pending</option>', '<option selected>Pending</option>')}</select></div>
+      <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts}</select></div>
     </div>
     <div class="fg fg3">
       <div><label class="flabel">Buddy briefing</label><select class="finput nb" id="lv-f-briefing">${statusOpts}</select></div>
@@ -13364,29 +13362,43 @@ function lvRenderLogForm(){
   <div id="lv-form-msg"></div>`;
 }
 
+function lvSetLeaveEndMinimum(){
+  const from=document.getElementById('lv-f-from').value;
+  const to=document.getElementById('lv-f-to');
+  if(!to.value||to.value===to.min)to.value=from;
+  to.min=from;
+}
+
 function lvClearForm(){
-  ['lv-f-date','lv-f-remarks'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  ['lv-f-from','lv-f-to','lv-f-remarks'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   const days=document.getElementById('lv-f-days');if(days)days.value='1';
-  const handover=document.getElementById('lv-f-handover');if(handover)handover.value='Pending';
-  ['lv-f-briefing','lv-f-cal'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='Done';});
+  document.getElementById('lv-f-to')?.removeAttribute('min');
+  ['lv-f-handover','lv-f-briefing','lv-f-cal'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='Pending';});
 }
 
 async function lvSubmit(){
   const cdm=document.getElementById('lv-f-cdm')?.value;
-  const date=document.getElementById('lv-f-date')?.value.trim();
-  const month=document.getElementById('lv-f-month')?.value;
+  const from=document.getElementById('lv-f-from');
+  const to=document.getElementById('lv-f-to');
   if(!cdm){toast('Please select a CDM name');return;}
-  if(!date){toast('Please enter a leave date');return;}
+  if(!from.reportValidity()||!to.reportValidity())return;
+  const startDate=from.value,endDate=to.value||startDate;
+  if(endDate<startDate){toast('Leave to must be on or after Leave from');return;}
+  const days=document.getElementById('lv-f-days');
+  if(!days.reportValidity())return;
+  const [year,number]=startDate.split('-');
+  const month=LV_MONTHS[Number(number)-1]+' '+year;
+  const date=startDate===endDate?startDate:startDate+' to '+endDate;
   const mem=(D.members||[]).find(m=>m.name===cdm);
   const entry={
-    month,date,cdm,
+    month,date,startDate,endDate,cdm,
     region:mem?.region||'',
     type:document.getElementById('lv-f-type')?.value||'AL',
-    days:parseFloat(document.getElementById('lv-f-days')?.value)||1,
+    days:Number(days.value)||1,
     buddy:document.getElementById('lv-f-buddy')?.value||'',
     handover:document.getElementById('lv-f-handover')?.value||'Pending',
-    briefing:document.getElementById('lv-f-briefing')?.value||'Done',
-    cal:document.getElementById('lv-f-cal')?.value||'Done',
+    briefing:document.getElementById('lv-f-briefing')?.value||'Pending',
+    cal:document.getElementById('lv-f-cal')?.value||'Pending',
     remarks:document.getElementById('lv-f-remarks')?.value.trim()||'',
     ts:Date.now(),
     addedBy:CU.name,
