@@ -3359,21 +3359,58 @@ function lvDashboardTasks(row,date){
     .filter(task=>!task.dueDate||task.dueDate===date);
 }
 
-async function lvMarkCoverageDone(button){
+// Coverage status: stored value true (legacy) or "Done" = Done, "Ongoing" = Ongoing, absent = Pending.
+function lvCovStatus(value){return value===true||value==='Done'?'Done':value==='Ongoing'?'Ongoing':'Pending';}
+
+function lvCloseCovMenu(){document.getElementById('lv-cov-menu')?.remove();}
+
+// Floating status menu (fixed-position so the table's overflow:hidden can't clip it).
+function lvOpenCovMenu(button){
+  const same=document.getElementById('lv-cov-menu')?._owner===button;
+  lvCloseCovMenu();
+  if(same)return;
+  const menu=document.createElement('div');
+  menu.id='lv-cov-menu';
+  menu.className='st-menu';
+  menu._owner=button;
+  const current=button.dataset.status;
+  menu.innerHTML=['Pending','Ongoing','Done'].map(status=>
+    `<button type="button" class="st-opt${status===current?' on':''}" data-status="${status}"><span class="sdot ${sdc(status)}"></span>${status}</button>`).join('');
+  menu.addEventListener('click',event=>{
+    const option=event.target.closest('.st-opt');
+    if(option)lvSetCoverageStatus(button,option.dataset.status);
+  });
+  document.body.appendChild(menu);
+  const rect=button.getBoundingClientRect();
+  let top=rect.bottom+6;
+  if(top+menu.offsetHeight>window.innerHeight-8)top=rect.top-menu.offsetHeight-6;
+  const left=Math.min(Math.max(8,rect.left+rect.width/2-menu.offsetWidth/2),window.innerWidth-menu.offsetWidth-8);
+  menu.style.top=top+'px';
+  menu.style.left=left+'px';
+}
+document.addEventListener('click',event=>{
+  if(!event.target.closest('#lv-cov-menu,.lv-cov-badge'))lvCloseCovMenu();
+});
+window.addEventListener('scroll',lvCloseCovMenu,true);
+window.addEventListener('resize',lvCloseCovMenu);
+
+async function lvSetCoverageStatus(button,status){
   const row=lvDashboardHandover;
   const date=button.dataset.date;
   const index=Number(button.dataset.index);
+  lvCloseCovMenu();
+  if(!['Pending','Ongoing','Done'].includes(status))return;
   if(!CU?.isAdmin||!row||firebase.auth().currentUser?.uid!==LV_PILOT_ADMIN_UID||
     row.revision!==button.dataset.revision||
     !lvDashboardTasks(row,date).some(task=>task.index===index))return;
-  button.disabled=true;
+  const path=`leavePilotCompletion/${row.revision}/${date}/${index}`;
   try{
-    await fbSet(`leavePilotCompletion/${row.revision}/${date}/${index}`,true);
+    if(status==='Pending')await fbDel(path);
+    else await fbSet(path,status);
   }catch(error){
-    toast('Could not save task completion. Try again.');
+    toast('Could not save task status. Try again.');
   }finally{
     setSyncing(0);
-    button.disabled=false;
   }
 }
 
@@ -3384,23 +3421,36 @@ function lvRenderDashboardCoverage(date){
   const tasks=lvDashboardTasks(row,date);
   if(!tasks.length&&!(pending&&date<=(row.endDate||row.date)))return '';
   const completion=lvCoverageCompletion[row.revision]?.[date]||{};
-  const done=tasks.filter(task=>completion[task.index]===true).length;
-  const dateLabel=new Date(date+'T12:00:00').toLocaleDateString('en-PH',{weekday:'short',month:'short',day:'numeric'});
-  return `<section style="margin:16px 0">
-    <h3 style="font-size:16px;margin:0 0 8px">Leave coverage</h3>
-    <p style="margin:0 0 8px">Covering for Vhino · ${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` to ${escHtml(row.endDate)}`:''}
-    ${pending?' · <strong>Awaiting acknowledgment</strong>':''}
-    ${tasks.length?` · <strong>${done} of ${tasks.length} tasks done · ${Math.round(done/tasks.length*100)}%</strong>`:''}</p>
-    ${tasks.length?`<div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead(false)}<tbody>
-    ${tasks.map(({task,store,deadline,index})=>{
-      const completed=completion[index]===true;
-      return `<tr><td><strong>${escHtml(task)}</strong>${store?`<div style="color:var(--text3);font-size:11px">${escHtml(store)}</div>`:''}</td>
-        <td style="text-align:center">${escHtml(dateLabel)}</td><td style="text-align:center">${escHtml(deadline||'—')}</td><td></td>
-        <td style="text-align:center">${completed?'Done':`<button class="btn sm" data-date="${date}" data-index="${index}" data-revision="${escHtml(row.revision)}" onclick="lvMarkCoverageDone(this)">Mark done</button><div>Pending</div>`}</td>
-        <td>${completed?'100%':'0%'}</td></tr>`;
-    }).join('')}
-    </tbody></table></div>`:''}
-    ${pending?`<button class="btn sm" style="margin-top:8px" onclick="_lvTab='handover';showPage('leaves')">View handover</button>`:''}
+  const statusOf=task=>lvCovStatus(completion[task.index]);
+  const done=tasks.filter(task=>statusOf(task)==='Done').length;
+  const pct=tasks.length?Math.round(done/tasks.length*100):0;
+  const range=`${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` → ${escHtml(row.endDate)}`:''}`;
+  const me=`<span class="av" title="${escHtml(CU.name)}" style="width:20px;height:20px;font-size:8px">${escHtml(ini(CU.name))}</span>`;
+  const rows=tasks.map(task=>{
+    const status=statusOf(task);
+    const isDone=status==='Done';
+    return `<tr class="status-${status==='Done'?'done':status==='Ongoing'?'ongoing':'pending'}">
+      <td style="width:32%"><div style="font-weight:600">${escHtml(task.task)}</div>
+        <span class="freq-chip fc-other">coverage</span>${task.store?`<span style="color:var(--text3);font-size:11px;margin-left:6px">${escHtml(task.store)}</span>`:''}</td>
+      <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
+      <td style="width:10%;text-align:center">${task.deadline?`<span class="dl-chip">${escHtml(task.deadline)}</span>`:'—'}</td>
+      <td style="width:20%">${me}</td>
+      <td style="width:10%;text-align:center"><span class="sbadge ${sbc(status)} lv-cov-badge" role="button" tabindex="0" title="Change status" data-date="${date}" data-index="${task.index}" data-revision="${escHtml(row.revision)}" data-status="${status}" onclick="lvOpenCovMenu(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();lvOpenCovMenu(this)}"><span class="sdot ${sdc(status)}"></span>${status}<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" style="margin-left:1px;opacity:.6"><path d="m6 9 6 6 6-6"/></svg></span></td>
+      <td style="width:15%">${rateBarHtml(isDone?100:0)}<div style="font-size:10px;color:var(--text3)">${isDone?1:0}/1 done</div></td>
+    </tr>`;
+  }).join('');
+  return `<section class="lv-cov">
+    <div class="lv-cov-head">
+      <div>
+        <h3 style="font-size:16px;margin:0 0 4px">Leave coverage</h3>
+        <div class="lv-cov-sub">Covering for <strong>Vhino</strong> <span class="dl-chip">${range}</span>
+          ${pending?'<span class="lv-cov-pill">Awaiting acknowledgment</span>':''}</div>
+      </div>
+      ${tasks.length?`<div class="lv-cov-prog"><div class="lv-cov-prog-top"><strong>${pct}%</strong><span>${done} of ${tasks.length} tasks done</span></div>
+        <div class="prog-bar" role="progressbar" aria-label="Coverage completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="prog-fill" style="width:${pct}%"></div></div></div>`:''}
+    </div>
+    ${tasks.length?`<div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${rows}</tbody></table></div>`:''}
+    ${pending?`<button class="btn sm" onclick="_lvTab='handover';showPage('leaves')">View handover</button>`:''}
   </section>`;
 }
 
