@@ -3414,27 +3414,30 @@ async function lvSetCoverageStatus(button,status){
   }
 }
 
-function lvRenderDashboardCoverage(date){
+function lvDashboardCoverage(date){
   const row=lvDashboardHandover;
-  if(!CU.isAdmin||!row)return '';
+  if(!CU.isAdmin||!row||date>(row.endDate||row.date))return null;
   const pending=row.acknowledgedRevision!==row.revision;
-  const tasks=lvDashboardTasks(row,date);
-  if(!tasks.length&&!(pending&&date<=(row.endDate||row.date)))return '';
   const completion=lvCoverageCompletion[row.revision]?.[date]||{};
-  const statusOf=task=>lvCovStatus(completion[task.index]);
-  const done=tasks.filter(task=>statusOf(task)==='Done').length;
-  const pct=tasks.length?Math.round(done/tasks.length*100):0;
+  const tasks=lvDashboardTasks(row,date).map(task=>({...task,status:lvCovStatus(completion[task.index])}));
+  if(!tasks.length&&!pending)return null;
+  const done=tasks.filter(task=>task.status==='Done').length;
+  return {row,pending,tasks,done,pct:tasks.length?Math.round(done/tasks.length*100):0};
+}
+
+function lvRenderDashboardCoverage(date,coverage){
+  if(!coverage)return '';
+  const {row,pending,tasks}=coverage;
   const range=`${escHtml(row.date)}${row.endDate&&row.endDate!==row.date?` → ${escHtml(row.endDate)}`:''}`;
-  const me=`<span class="av" title="${escHtml(CU.name)}" style="width:20px;height:20px;font-size:8px">${escHtml(ini(CU.name))}</span>`;
   const rows=tasks.map(task=>{
-    const status=statusOf(task);
+    const status=task.status;
     const isDone=status==='Done';
     return `<tr class="status-${status==='Done'?'done':status==='Ongoing'?'ongoing':'pending'}">
       <td style="width:32%"><div style="font-weight:600">${escHtml(task.task)}</div>
         <span class="freq-chip fc-other">coverage</span>${task.store?`<span style="color:var(--text3);font-size:11px;margin-left:6px">${escHtml(task.store)}</span>`:''}</td>
       <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
       <td style="width:10%;text-align:center">${task.deadline?`<span class="dl-chip">${escHtml(task.deadline)}</span>`:'—'}</td>
-      <td style="width:20%">${me}</td>
+      <td style="width:20%"></td>
       <td style="width:10%;text-align:center"><span class="sbadge ${sbc(status)} lv-cov-badge" role="button" tabindex="0" title="Change status" data-date="${date}" data-index="${task.index}" data-revision="${escHtml(row.revision)}" data-status="${status}" onclick="lvOpenCovMenu(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();lvOpenCovMenu(this)}"><span class="sdot ${sdc(status)}"></span>${status}<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" style="margin-left:1px;opacity:.6"><path d="m6 9 6 6 6-6"/></svg></span></td>
       <td style="width:15%">${rateBarHtml(isDone?100:0)}<div style="font-size:10px;color:var(--text3)">${isDone?1:0}/1 done</div></td>
     </tr>`;
@@ -3446,22 +3449,20 @@ function lvRenderDashboardCoverage(date){
         <div class="lv-cov-sub">Covering for <strong>Vhino</strong> <span class="dl-chip">${range}</span>
           ${pending?'<span class="lv-cov-pill">Awaiting acknowledgment</span>':''}</div>
       </div>
-      ${tasks.length?`<div class="lv-cov-prog"><div class="lv-cov-prog-top"><strong>${pct}%</strong><span>${done} of ${tasks.length} tasks done</span></div>
-        <div class="prog-bar" role="progressbar" aria-label="Coverage completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="prog-fill" style="width:${pct}%"></div></div></div>`:''}
     </div>
-    ${tasks.length?`<div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${rows}</tbody></table></div>`:''}
+    ${tasks.length?`<div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead(false)}<tbody>${rows}</tbody></table></div>`:''}
     ${pending?`<button class="btn sm" onclick="_lvTab='handover';showPage('leaves')">View handover</button>`:''}
   </section>`;
 }
 
-function dashboardOverview(metrics,date){
+function dashboardOverview(metrics,date,coverage){
   const counts=[
     ['Completed',metrics.taskDone,'var(--green)'],
     ['Ongoing',metrics.taskOngoing,'var(--blue)'],
     ['Pending',metrics.taskPending,'var(--orange)'],
     ['Carried over',metrics.carriedCount,'var(--text2)']
   ];
-  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;margin-bottom:18px">
+  return `<div class="dash-overview">
     <section class="panel" style="margin:0">
       <h3 style="font-size:14px;margin:0 0 6px">Completion rate</h3>
       <strong style="font-size:32px;line-height:1.15">${metrics.pct}%</strong>
@@ -3470,12 +3471,54 @@ function dashboardOverview(metrics,date){
     </section>
     <section class="panel" style="margin:0">
       <h3 style="font-size:14px;margin:0 0 12px">${date===ds(now())?'Today’s tasks':'Tasks for '+fmtD(viewDate)}</h3>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px">
+      <div class="dash-counts">
         ${counts.map(([label,count,color])=>`<div style="border-left:2px solid ${color};padding-left:9px"><div style="font-size:12px;color:var(--text2)">${label}</div><strong style="font-size:23px">${count}</strong></div>`).join('')}
       </div>
       <div style="font-size:11px;color:var(--text3);margin-top:10px">${metrics.taskTotal} tasks in view${metrics.carriedCount?` · Oldest carry-over: ${metrics.maxAgeDays} day${metrics.maxAgeDays===1?'':'s'}`:''}</div>
     </section>
+    ${CU.isAdmin?`<section class="panel" style="margin:0">
+      <h3>Leave coverage</h3>
+      ${coverage?.tasks.length?`<strong class="dash-metric">${coverage.pct}%</strong>
+        <div class="dash-card-caption">Covering for Vhino · ${coverage.done} of ${coverage.tasks.length} tasks done</div>
+        <div class="prog-bar" role="progressbar" aria-label="Coverage completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${coverage.pct}"><div class="prog-fill" style="width:${coverage.pct}%"></div></div>`
+        :`<p class="dash-card-caption">${coverage?.pending?'Awaiting acknowledgment':'No coverage tasks for this date'}</p>`}
+    </section>`:''}
   </div>`;
+}
+
+function dashboardSidebar(coverage,overdueCount,extensionCount){
+  if(!CU.isAdmin)return '';
+  const month=LV_MONTHS[viewDate.getMonth()]+' '+viewDate.getFullYear();
+  const leaves=(D.leaves||[]).filter(entry=>entry.month===month);
+  const awaitingBuddy=leaves.filter(entry=>!entry.buddy).length;
+  const openIncidents=(D.incidents||[]).filter(incident=>!incident._archived&&incWf(incident)!=='Closed').length;
+  return `<aside class="dash-sidebar" aria-label="Dashboard summaries">
+    <section class="panel">
+      <h3>Team coverage</h3>
+      <p class="dash-card-caption">${month}</p>
+      <p><strong>${leaves.length}</strong> leave ${leaves.length===1?'entry':'entries'} · <strong>${awaitingBuddy}</strong> without a buddy on record</p>
+      <button class="btn sm" onclick="showPage('leaves')">Open Leave Tracker</button>
+    </section>
+    <section class="panel">
+      <h3>Alerts</h3>
+      <ul class="dash-summary-list">
+        ${overdueCount?`<li>${overdueCount} overdue task${overdueCount===1?'':'s'}</li>`:''}
+        ${extensionCount?`<li>${extensionCount} extension request${extensionCount===1?'':'s'} awaiting review</li>`:''}
+        ${coverage?.pending?'<li>Leave handover awaiting acknowledgment</li>':''}
+        <li>${openIncidents} open incident${openIncidents===1?'':'s'}</li>
+      </ul>
+      <button class="btn sm" onclick="showPage('incidents')">View incidents</button>
+    </section>
+    ${buildActivityFeed(true)}
+    <section class="panel">
+      <h3>Quick actions</h3>
+      <div class="dash-quick-actions">
+        <button class="btn sm" onclick="openTaskForm(null,false)">New task</button>
+        <button class="btn sm" onclick="openIncidentForm()">Add incident</button>
+        <button class="btn sm" onclick="showPage('reports')">View reports</button>
+      </div>
+    </section>
+  </aside>`;
 }
 
 function dashboardDetails(id,label,content){
@@ -3558,10 +3601,11 @@ function renderDashboard(){
   }
 
   const active=[...byS.Pending,...byS.Ongoing,...byS['Needs Extension']];
-  const actionNeeded=active.filter(t=>t._carryOrigin).sort((a,b)=>a._carryOrigin.localeCompare(b._carryOrigin))
-    .concat(byS.Pending.filter(t=>!t._carryOrigin));
+  const actionNeeded=active.filter(t=>t._carryOrigin||byS.Pending.includes(t)||escalated.some(task=>task.id===t.id))
+    .sort((a,b)=>Number(!a._carryOrigin)-Number(!b._carryOrigin)||(a._carryOrigin||date).localeCompare(b._carryOrigin||date));
   const actionSec=actionNeeded.length?`<section style="margin:0 0 16px"><h3 style="font-size:16px;margin:0 0 8px">Action needed <span style="color:var(--text3);font-weight:500">(${actionNeeded.length})</span></h3><div class="tbl-wrap"><table style="table-layout:fixed">${dashTaskTableHead()}<tbody>${buildDashboardTaskRows(actionNeeded,date)}</tbody></table></div></section>`:'';
-  const inProgress={...byS,Ongoing:byS.Ongoing.filter(t=>!t._carryOrigin),'Needs Extension':byS['Needs Extension'].filter(t=>!t._carryOrigin)};
+  const inProgress={...byS,Ongoing:byS.Ongoing.filter(t=>!actionNeeded.includes(t)),'Needs Extension':byS['Needs Extension'].filter(t=>!actionNeeded.includes(t))};
+  const coverage=lvDashboardCoverage(date);
 
   // Include personal tasks in admin dashboard — show all users' personal tasks
   const adminPersonal=(D.personalTasks||[]).filter(t=>t._owner===CU.username);
@@ -3627,17 +3671,23 @@ function renderDashboard(){
         <button class="btn sm" onclick="openRemind()">Reminders</button>
       </div>
     </div>
-    ${dashboardOverview(metrics,date)}
-    ${escBanner}${extHtml}
-    ${quarterReminderBanner}
-    ${actionSec}
-    ${buildDashboardOngoing(inProgress,date)}
-    ${buildDashboardNeedsExtension(inProgress,date)}
-    ${adminPersonalSec}
-    ${memberPersonalSec}
-    ${lvRenderDashboardCoverage(date)}
-    ${dashboardDetails('dashboard-completed','Completed tasks ('+byS.Done.length+')',buildDashboardCompleted(byS,date))}
-    ${dashboardDetails('dashboard-activity','Reports and activity',buildDashboardResponseStatus()+buildDashboardLeaveSummary()+buildDashboardNonCompliance()+buildActivityFeed())}`;
+    <div class="dash-layout${CU.isAdmin?' dash-layout-admin':''}">
+      <div class="dash-main">
+        ${dashboardOverview(metrics,date,coverage)}
+        ${escBanner}${extHtml}
+        ${quarterReminderBanner}
+        ${coverage?.pending?lvRenderDashboardCoverage(date,coverage):''}
+        ${actionSec}
+        ${buildDashboardOngoing(inProgress,date)}
+        ${buildDashboardNeedsExtension(inProgress,date)}
+        ${coverage?.pending?'':lvRenderDashboardCoverage(date,coverage)}
+        ${adminPersonalSec}
+        ${memberPersonalSec}
+        ${dashboardDetails('dashboard-completed','Completed tasks ('+byS.Done.length+')',buildDashboardCompleted(byS,date))}
+        ${dashboardDetails('dashboard-activity','Reports and activity',buildDashboardResponseStatus()+buildDashboardLeaveSummary()+buildDashboardNonCompliance()+buildActivityFeed())}
+      </div>
+      ${dashboardSidebar(coverage,escalated.length,pendingExt.length)}
+    </div>`;
 }
 
 async function approveExt(key){if(!CU.isAdmin){toast('Only admins can approve extension requests');return;}const r=D.extRequests[key];if(!r)return;await fbUpd(`extRequests/${key}`,{status:'Approved',reviewedBy:CU.name,reviewedAt:Date.now()});await logAct(r.taskId,r.date,CU.name,`Extension approved for ${r.memberName}. New: ${r.proposedDate} ${r.proposedTime}`,'EXT_APPROVED');toast('Extension approved');}
@@ -4814,12 +4864,18 @@ async function deleteLeadGroup(key){if(!confirm('Delete this group?'))return;awa
 
 
 // ── ACTIVITY FEED (replaces Transaction Log) ──
-function buildActivityFeed(){
+function buildActivityFeed(compact=false){
   if(!CU.isAdmin)return'';
   const log=D.actLog||[];
   const meaningful=['EXT_REQUESTED','EXT_APPROVED','EXT_DECLINED','ADMIN','AUTO','INCIDENT','AUDIT','TASK_ADDED','TASK_DELETED','MEMBER_ADDED','ESC_GOVERNANCE'];
   const allFeed=log.filter(l=>meaningful.includes(l.note));
-  const feed=allFeed.slice(0,20);
+  const feed=allFeed.slice(0,compact?3:20);
+  if(compact)return `<section class="panel">
+    <h3>Recent activity</h3>
+    ${feed.length?`<ul class="dash-summary-list">${feed.map(event=>`<li>${escHtml(event.title||event.note)}</li>`).join('')}</ul>`
+      :'<p class="dash-card-caption">No recent activity</p>'}
+    <a href="#dashboard-activity" onclick="document.getElementById('dashboard-activity').open=true">View reports and activity</a>
+  </section>`;
 
   // Auto-expand if there are events and user hasn't explicitly collapsed
   if(window._actFeedOpen===undefined&&feed.length>0)window._actFeedOpen=true;
