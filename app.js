@@ -2045,6 +2045,7 @@ function rerender(){
   else if(_curPage==='system-health')renderSystemHealth();
 }
 function showPage(p){
+  if(p==='notes')p='dashboard';
   if(p==='system-health'&&(!CU||!CU.isAdmin)){toast('Admin only');return;}
   _curPage=p;
   ['dashboard','tools','tasks','members','reports','incident-analytics','incidents','calendar','my-tasks','live-trackers','tod','audit','leaves','workspace','notes','bulletin','system-health'].forEach(pg=>{
@@ -14007,7 +14008,7 @@ function buildNav(){
       +sItem('leaves',ICONS.leaves,'Leaves',badges.leaves||0)
       +'</div>';
     html+='<div class="sidebar-section"><div class="sidebar-section-label">WorkSpace</div>'
-      +sItem('notes',ICONS.notes,'Notes',0)
+
       +sItem('bulletin',ICONS.bulletin,'Announcements',totalBulletin)
       +'</div>';
     html+='<div class="sidebar-section"><div class="sidebar-section-label">Administration</div>'+sItem('system-health',ICONS.audit,'System Health',0)+'</div>';
@@ -14028,7 +14029,7 @@ function buildNav(){
       +sItem('leaves',ICONS.leaves,'Leaves',badges.leaves||0)
       +'</div>';
     html+='<div class="sidebar-section"><div class="sidebar-section-label">WorkSpace</div>'
-      +sItem('notes',ICONS.notes,'Notes',0)
+
       +sItem('bulletin',ICONS.bulletin,'Announcements',totalBulletin)
       +'</div>';
   } else if(isTOD()){
@@ -14040,7 +14041,7 @@ function buildNav(){
       +sItem('calendar',ICONS.calendar,'My Calendar',0)
       +'</div>';
     html+='<div class="sidebar-section"><div class="sidebar-section-label">WorkSpace</div>'
-      +sItem('notes',ICONS.notes,'Notes',0)
+
       +sItem('bulletin',ICONS.bulletin,'Announcements',totalBulletin)
       +'</div>';
   } else {
@@ -14055,7 +14056,7 @@ function buildNav(){
       +sItem('calendar',ICONS.calendar,'My Calendar',0)
       +'</div>';
     html+='<div class="sidebar-section"><div class="sidebar-section-label">WorkSpace</div>'
-      +sItem('notes',ICONS.notes,'Notes',0)
+
       +sItem('bulletin',ICONS.bulletin,'Announcements',totalBulletin)
       +'</div>';
   }
