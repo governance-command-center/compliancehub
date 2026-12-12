@@ -329,9 +329,19 @@ function aoWeekBlock(dateStr){
 //   1. Excel has a header for this exact date → use that column pair
 //   2. Excel has NO headers at all → virtual fallback: maxCol + weekBlock*10 + weekdayOffset*2
 //   3. Excel has PARTIAL headers (some days covered, this day missing) → same virtual fallback
-// This must exactly mirror buildAOTable's virtual column index: maxCol + aoWeekBlock(date)*10 + wi*2
-// where wi = day's position in Mon-Fri week (Mon=0 ... Fri=4).
-function aoFindDateCols(row0, date, row1){
+const AO_EXTRA_ENTRY_DATES=new Set(['2026-12-12','2026-12-13']);
+function aoIsEntryDate(date){
+  const dow=new Date(date+'T12:00:00').getDay();
+  return (dow>=1&&dow<=5)||AO_EXTRA_ENTRY_DATES.has(date);
+}
+function aoVirtualColumn(maxCol,date,orderStatus=false){
+  const dow=new Date(date+'T12:00:00').getDay();
+  const dayIndex=(dow+6)%7;
+  // Reserve four slots for the two extra days without moving historical weekday inputs.
+  const extraSlots=!orderStatus&&date>'2026-12-13'?AO_EXTRA_ENTRY_DATES.size*2:0;
+  return Math.max(maxCol,4)+aoWeekBlock(date)*10+dayIndex*2+extraSlots;
+}
+function aoFindDateCols(row0, date, row1, orderStatus=false){
   // Try to find a matching Excel header first
   const exactCols=[];
   row0.forEach(function(h,ci){
@@ -347,12 +357,9 @@ function aoFindDateCols(row0, date, row1){
   // No exact header found — use virtual column fallback.
   // maxCol must mirror buildAOTable: Math.max(row0.length, row1.length)
   const maxCol=Math.max(row0.length,(row1||[]).length,4);
-  const dow=new Date(date+'T12:00:00').getDay(); // 0=Sun,1=Mon...6=Sat
-  // Map getDay() → Mon-Fri week-index (wi) to match buildAOTable's weekDates[wi]
-  const dowToWi={1:0,2:1,3:2,4:3,5:4}; // Mon=0...Fri=4
-  const wi=dowToWi[dow];
-  if(wi===undefined)return[]; // weekend — no AO data
-  const vci=maxCol+aoWeekBlock(date)*10+wi*2;
+  const dow=new Date(date+'T12:00:00').getDay();
+  if(orderStatus?(dow===0||dow===6):!aoIsEntryDate(date))return[];
+  const vci=aoVirtualColumn(maxCol,date,orderStatus);
   return[vci, vci+1];
 }
 
@@ -2451,7 +2458,7 @@ function ohMemberCompliance(tracker,date,asOf){
   for(const region of OH_REGIONS){
     const sheet=tracker.sheets?.[region];
     if(!sheet)continue;
-    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
+    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
     (sheet.rows||[]).forEach((row,index)=>{
       const store=String(row?.[0]||'').trim();
       const platform=ohPlatform(row);
@@ -2557,7 +2564,7 @@ function ohHistory(sheet,view,today,region){
     row?.[0]&&String(row[3]||'').toUpperCase()!=='TOTAL'&&ohPlatform(row)===view.platform?[[row,ri]]:[]);
   const snapshots=days.flatMap(day=>ohRounds(region,day).map(round=>{
     const statuses=ohStatuses(view.platform,day);
-    const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[]);
+    const cols=aoFindDateCols(sheet.row0||[],day,sheet.row1||[],true);
     const rows=stores.map(([row,ri])=>({
       brand:row[0],
       cdm:row[2],
@@ -2885,7 +2892,7 @@ function ohDashboard(date){
   const regions=[],ownerNames=new Set();
   OH_REGIONS.forEach(function(key){
     const sh=t.sheets&&t.sheets[key];if(!sh||date>ohToday(key))return;
-    const cols=aoFindDateCols(sh.row0||[],date,sh.row1||[]);
+    const cols=aoFindDateCols(sh.row0||[],date,sh.row1||[],true);
     const rows=sh.rows||[];
     let n=0,f=0;
     const platforms=new Map();
@@ -9491,7 +9498,7 @@ function renderTrackerCompliance(key,tracker,settings){
   const day=new Date(today+'T12:00:00');
   if(!finance){
     if(asOf<Date.parse(today+'T12:00:00+08:00'))day.setDate(day.getDate()-1);
-    while(day.getDay()%6===0)day.setDate(day.getDate()-1);
+    while(!aoIsEntryDate(ds(day)))day.setDate(day.getDate()-1);
   }
   const date=settings.date&&settings.date<=today?settings.date:ds(day);
   const monthly=!!settings.monthly;
@@ -9580,9 +9587,9 @@ function buildTrackerContent(key){
   if(t.category==='AO Tracker'&&!t.ohLinked&&_activeTrackerSheet!=='Exited'){
     var _woKey=aoWeekOffsetKey(key,_activeTrackerSheet);
     var _wo=_aoWeekOffset[_woKey]||0;
-    var mon2=new Date();
+    var mon2=now();
     mon2.setDate(mon2.getDate()-(mon2.getDay()===0?6:mon2.getDay()-1)+_wo*7);
-    var fri2=new Date(mon2);fri2.setDate(mon2.getDate()+4);
+    var fri2=new Date(mon2);fri2.setDate(mon2.getDate()+(ds(mon2)==='2026-12-07'?6:4));
     var wkLabel=mon2.toLocaleDateString('en-PH',{month:'short',day:'numeric'})+' – '+fri2.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'});
     var kEscWk=String(key).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
     var sEscWk=String(_activeTrackerSheet).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
@@ -9821,9 +9828,6 @@ async function aoSetSelectedToZero(trackerKey,sheetKey){
   const t=D.trackers[trackerKey];if(!t)return;
   const sheet=(t.sheets||{})[sheetKey];if(!sheet||!sheet.rows)return;
   const rows=sheet.rows;
-  const nowT=now(),todayStr=ds(nowT);
-  const dowToday=nowT.getDay();
-  if(!t.ohLinked&&(dowToday===0||dowToday===6)){toast('No editable column today (weekend).');return;}
   // Use the shared helper (same week-block-aware formula as everywhere else) instead of a
   // separate copy of this logic, so the two can never drift out of sync again.
   let editableCols=aoFindTodayCols(sheet);
@@ -9831,7 +9835,7 @@ async function aoSetSelectedToZero(trackerKey,sheetKey){
     const {platform}=ohView(sheet,sheetKey);
     const date=ohToday(sheetKey);
     const statuses=ohStatuses(platform,date);
-    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
+    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
     const round=ohRounds(sheetKey,date).at(-1);
     editableCols=statuses.map(([status])=>ohColumn(status,date,cols,round));
   }
@@ -9873,25 +9877,8 @@ async function aoSetSelectedToZero(trackerKey,sheetKey){
 
 // Finds today's [orderCol, productCol] pair for a sheet — shared by the zero/clear actions.
 function aoFindTodayCols(sheet){
-  const nowT=now(),todayStr=ds(nowT);
-  const dowToday=nowT.getDay();
-  if(dowToday===0||dowToday===6)return[];
-  const row0=sheet.row0||[];
-  const maxCol=row0.length;
-  for(let ci=4;ci<maxCol;ci+=2){
-    const h0=row0[ci]!=null?String(row0[ci]):'';
-    const dp=h0.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    if(dp){
-      const colDateStr=dp[3]+'-'+dp[1].padStart(2,'0')+'-'+dp[2].padStart(2,'0');
-      if(colDateStr===todayStr)return[ci,ci+1];
-    }
-  }
-  const vBase=Math.max(maxCol,4);
-  const dowToWi={1:0,2:1,3:2,4:3,5:4};
-  const wi=dowToWi[dowToday];
-  if(wi===undefined)return[];
-  const vci=vBase+aoWeekBlock(todayStr)*10+wi*2;
-  return[vci,vci+1];
+  const today=ds(now());
+  return aoIsEntryDate(today)?aoFindDateCols(sheet.row0||[],today,sheet.row1||[]):[];
 }
 // Admin: blank out (not zero) today's Order/Product cells for selected brands — useful for
 // testing whether the "filled" state correctly reverts to truly empty.
@@ -9908,7 +9895,7 @@ async function aoClearSelectedToday(trackerKey,sheetKey){
     const {platform}=ohView(sheet,sheetKey);
     const date=ohToday(sheetKey);
     const statuses=ohStatuses(platform,date);
-    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
+    const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
     const round=ohRounds(sheetKey,date).at(-1);
     editableCols=statuses.map(([status])=>ohColumn(status,date,cols,round));
   }
@@ -10155,12 +10142,12 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   const _aoWo=view?0:(_aoWeekOffset[aoWeekOffsetKey(trackerKey,sheetKey)]||0);
   const isRefWeek=_aoWo!==0;
 
-  // Order Status runs daily. Abnormal Orders keeps the existing weekday schedule.
+  // Order Status runs daily. Abnormal Orders also shows the extra shift dates.
   const weekDates=[];
   const mon=new Date(nowT);
   mon.setDate(nowT.getDate()-(nowT.getDay()===0?6:nowT.getDay()-1)+_aoWo*7);
   mon.setHours(0,0,0,0);
-  for(let i=0;i<(view?7:5);i++){const d=new Date(mon);d.setDate(mon.getDate()+i);weekDates.push(ds(d));}
+  for(let i=0;i<7;i++){const d=new Date(mon);d.setDate(mon.getDate()+i);const date=ds(d);if(view||aoIsEntryDate(date))weekDates.push(date);}
 
   const maxCol=Math.max((row0||[]).length,(row1||[]).length);
   // Status is a VIRTUAL fixed column (index 4 in the display list) — it is not backed by the
@@ -10174,18 +10161,15 @@ function buildAOTable(trackerKey,sheetKey,sheet){
     const h0=row0[ci]!=null?String(row0[ci]):'';
     const h1a=row1&&row1[ci]!=null?String(row1[ci]):_aoLbl[0];
     const h1b=row1&&row1[ci+1]!=null?String(row1[ci+1]):_aoLbl[1];
-    let colDateStr='',isWeekend=false;
+    let colDateStr='';
     const dp=h0.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     if(dp){
       colDateStr=dp[3]+'-'+dp[1].padStart(2,'0')+'-'+dp[2].padStart(2,'0');
-      const dow=new Date(colDateStr+'T00:00:00').getDay();
-      isWeekend=(dow===0||dow===6);
     }
     const isToday=colDateStr===todayStr;
     const isPast=colDateStr&&colDateStr<todayStr&&!isToday;
     const isFuture=colDateStr&&colDateStr>todayStr;
     const isCurrentWeek=weekDates.includes(colDateStr);
-    if(isWeekend&&!view)continue;
     // Only show columns that belong to the target week
     if(colDateStr&&!weekDates.includes(colDateStr))continue;
     dateCols.push({ci,h0,h1a,h1b,isToday,isPast,isFuture,isCurrentWeek:weekDates.includes(colDateStr),colDateStr});
@@ -10195,7 +10179,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
   // ALSO: if some weekdays have headers but others don't, add virtual cols for the missing days
   if(dateCols.length===0){
     // Create virtual date columns for the target week
-    weekDates.forEach(function(wDate,wi){
+    weekDates.forEach(function(wDate){
       const dayNames=['Mon','Tue','Wed','Thu','Fri'];
       const dateObj=new Date(wDate+'T12:00:00');
       const displayDate=(dateObj.getMonth()+1)+'/'+dateObj.getDate()+'/'+dateObj.getFullYear();
@@ -10203,7 +10187,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
       const isPast2=wDate<todayStr;
       const isFuture2=wDate>todayStr;
       // Use col indices beyond existing data, unique per calendar week (see aoWeekBlock)
-      const vci=maxCol+aoWeekBlock(wDate)*10+wi*2;
+      const vci=aoVirtualColumn(maxCol,wDate,Boolean(view));
       dateCols.push({ci:vci,h0:displayDate,h1a:_aoLbl[0],h1b:_aoLbl[1],
         isToday:isToday2,isPast:isPast2,isFuture:isFuture2,
         isCurrentWeek:true,colDateStr:wDate,virtual:true});
@@ -10212,15 +10196,15 @@ function buildAOTable(trackerKey,sheetKey,sheet){
     // Partial headers: some weekdays in the current week have Excel headers but others don't.
     // Generate virtual columns for any weekday that is missing from dateCols so they remain editable.
     const coveredDates=new Set(dateCols.map(function(dc){return dc.colDateStr;}));
-    weekDates.forEach(function(wDate,wi){
+    weekDates.forEach(function(wDate){
       if(coveredDates.has(wDate))return; // already has a real Excel column
       const dateObj=new Date(wDate+'T12:00:00');
       const displayDate=(dateObj.getMonth()+1)+'/'+dateObj.getDate()+'/'+dateObj.getFullYear();
       const isToday2=wDate===todayStr;
       const isPast2=wDate<todayStr;
       const isFuture2=wDate>todayStr;
-      // Virtual column index mirrors ltUpdateCell/aoFindDateCols: maxCol + weekBlock*10 + weekday-position*2
-      const vci=maxCol+aoWeekBlock(wDate)*10+wi*2;
+      // Use the same virtual column as the date lookup.
+      const vci=aoVirtualColumn(maxCol,wDate,Boolean(view));
       dateCols.push({ci:vci,h0:displayDate,h1a:_aoLbl[0],h1b:_aoLbl[1],
         isToday:isToday2,isPast:isPast2,isFuture:isFuture2,
         isCurrentWeek:true,colDateStr:wDate,virtual:true});
@@ -10239,7 +10223,7 @@ function buildAOTable(trackerKey,sheetKey,sheet){
 
   dateCols.forEach(dc=>{
     dc.statuses=view?ohStatuses(view.platform,dc.colDateStr):[[0,dc.h1a],[1,dc.h1b]];
-    if(view)dc.orderColumns=aoFindDateCols(row0,dc.colDateStr,row1);
+    if(view)dc.orderColumns=aoFindDateCols(row0,dc.colDateStr,row1,true);
   });
   const splitHeaders=dateCols.some(dc=>dc.statuses.some(([, ,group])=>group));
   const headerRows=splitHeaders?3:2;
@@ -10706,20 +10690,7 @@ async function ltUpdateCell(trackerKey,sheetKey,ri,ci,val){
         const mo=String(row0[i]).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
         if(mo&&(i===ci||i+1===ci)){return mo[3]+'-'+mo[1].padStart(2,'0')+'-'+mo[2].padStart(2,'0');}
       }
-      // Virtual column: reverse-engineer the date from column index. All virtual columns
-      // ever rendered belong to the CURRENT week (there is no week navigation), so we can
-      // reverse using this week's block directly.
-      const maxCol=Math.max(row0.length,4);
-      const block=aoWeekBlock(ds(now()));
-      const wi=Math.floor((ci-maxCol-block*10)/2); // Mon=0...Fri=4
-      if(wi>=0&&wi<=4){
-        const nowT=now();
-        const mon=new Date(nowT);
-        mon.setDate(nowT.getDate()-(nowT.getDay()===0?6:nowT.getDay()-1));
-        mon.setHours(0,0,0,0);
-        const d=new Date(mon);d.setDate(mon.getDate()+wi);
-        return ds(d);
-      }
+      // Virtual columns are editable only on the live entry date.
       return ds(now());
     })();
     const newStatus=getAOStatusForDate(editedDate);
