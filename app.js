@@ -2444,7 +2444,7 @@ function ohHistoryValue(sheet,row,ri,status,day,cols,round){
 }
 
 
-let ohComplianceDate='', ohComplianceFilter=false;
+const ohComplianceFilters={start:'',end:'',cdm:'',followUpOnly:false};
 
 function ohComplianceDeadline(region,date,round){
   const label=region==='VN'?OH_VN_DEADLINES[round]+' SGT':OH_DAILY_DEADLINE;
@@ -2453,8 +2453,15 @@ function ohComplianceDeadline(region,date,round){
   return Date.parse(date+'T'+hours+':'+minute+':00+08:00');
 }
 
-function ohMemberCompliance(tracker,date,asOf){
+function ohMemberCompliance(tracker,start,end,asOf){
   const members=new Map();
+  for(const day=new Date(start+'T12:00:00');ds(day)<=end;day.setDate(day.getDate()+1)){
+    ohCollectMemberChecks(tracker,ds(day),asOf,members);
+  }
+  return summarizeMemberChecks(members);
+}
+
+function ohCollectMemberChecks(tracker,date,asOf,members){
   for(const region of OH_REGIONS){
     const sheet=tracker.sheets?.[region];
     if(!sheet)continue;
@@ -2471,11 +2478,10 @@ function ohMemberCompliance(tracker,date,asOf){
         const missing=statuses.filter(([id])=>ohHistoryValue(sheet,row,index,id,date,cols,round)===null);
         const state=missing.length===0?'Complete':asOf<ohComplianceDeadline(region,date,round)?'Not yet due':
           missing.length===statuses.length?'No inputs':'Incomplete';
-        members.get(member).push({store,region,platform:row[1],lead:row[3],round,state,missing});
+        members.get(member).push({date,store,region,platform:row[1],lead:row[3],round,state,missing});
       }
     });
   }
-  return summarizeMemberChecks(members);
 }
 
 function summarizeMemberChecks(members){
@@ -2495,41 +2501,92 @@ function ohDefaultComplianceDate(asOf,today,tracker){
   return ds(day);
 }
 
-function ohSetComplianceDate(value){
-  ohComplianceDate=value;
+function ohComplianceReport(tracker){
+  const today=ohToday('SG'), asOf=now().getTime();
+  const end=ohComplianceFilters.end||ohDefaultComplianceDate(asOf,today,tracker);
+  const start=ohComplianceFilters.start||end;
+  const members=ohMemberCompliance(tracker,start,end,asOf);
+  const cdm=members.some(row=>row.member===ohComplianceFilters.cdm)?ohComplianceFilters.cdm:'';
+  const selected=members.filter(row=>!cdm||row.member===cdm);
+  return {today,start,end,members,selected,cdm};
+}
+
+function ohSetComplianceDate(field,value){
+  const tracker=D.trackers[_activeTracker];
+  if(!tracker?.ohLinked)return;
+  const today=ohToday('SG');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||value>today){renderLiveTrackers();return;}
+  const end=ohComplianceFilters.end||ohDefaultComplianceDate(now().getTime(),today,tracker);
+  const start=ohComplianceFilters.start||end;
+  ohComplianceFilters.start=field==='start'?value:(value<start?value:start);
+  ohComplianceFilters.end=field==='end'?value:(value>end?value:end);
   renderLiveTrackers();
 }
 
-function ohSetComplianceFilter(value){
-  ohComplianceFilter=value;
+function ohSetComplianceFilter(field,value){
+  ohComplianceFilters[field]=value;
   renderLiveTrackers();
 }
 
 function ohComplianceView(tracker){
-  const today=ohToday('SG'), asOf=now().getTime();
-  const date=ohComplianceDate&&ohComplianceDate<=today?ohComplianceDate:ohDefaultComplianceDate(asOf,today,tracker);
-  const members=ohMemberCompliance(tracker,date,asOf);
-  return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
-    '<label>Date <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="ohSetComplianceDate(this.value)"></label>'+
-    '<label><input type="checkbox" onchange="ohSetComplianceFilter(this.checked)"'+(ohComplianceFilter?' checked':'')+'> Needs follow-up only</label></div>'+
-    '<p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
-    renderMemberChecks(members,date,ohComplianceFilter)+'</div>';
+  const {today,start,end,members,selected,cdm}=ohComplianceReport(tracker);
+  const {followUpOnly}=ohComplianceFilters;
+  const cdmOptions=members.map(row=>row.member).sort((a,b)=>a.localeCompare(b)).map(name=>
+    '<option value="'+escHtml(name)+'"'+(name===cdm?' selected':'')+'>'+escHtml(name)+'</option>').join('');
+  const hasRows=selected.some(row=>!followUpOnly||row.followUp);
+  return `<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <label>From <input class="finput" type="date" value="${start}" max="${today}" onchange="ohSetComplianceDate('start',this.value)"></label>
+    <label>To <input class="finput" type="date" value="${end}" max="${today}" onchange="ohSetComplianceDate('end',this.value)"></label>
+    <label>CDM <select class="finput" onchange="ohSetComplianceFilter('cdm',this.value)"><option value="">All CDMs</option>${cdmOptions}</select></label>
+    <label><input type="checkbox" onchange="ohSetComplianceFilter('followUpOnly',this.checked)"${followUpOnly?' checked':''}> Needs follow-up only</label>
+    <button class="btn btn-sm btn-outline" onclick="ohExportCompliance()"${hasRows?'':' disabled'}>Export compliance Excel</button>
+    </div><p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>
+    ${renderMemberChecks(selected,end,followUpOnly,'CDM',start===end?'this date':'this date range')}</div>`;
 }
 
-function renderMemberChecks(members,date,followUpOnly){
+function ohExportCompliance(){
+  const tracker=D.trackers[_activeTracker];
+  if(!CU?.isAdmin||!tracker?.ohLinked)return;
+  const {start,end,selected}=ohComplianceReport(tracker);
+  const followUpOnly=ohComplianceFilters.followUpOnly;
+  const members=selected.filter(row=>!followUpOnly||row.followUp);
+  if(!members.length)return;
+  const summary=members.map(row=>({
+    From:start,To:end,CDM:row.member,'Required checks':row.checks.length,
+    Complete:row.complete,Incomplete:row.incomplete,'No inputs':row.blank,
+    'Not yet due':row.upcoming,'Needs follow-up':row.followUp
+  }));
+  const details=members.flatMap(row=>row.checks
+    .filter(check=>!followUpOnly||ohCheckNeedsFollowUp(check))
+    .map(check=>({
+      Date:check.date,CDM:row.member,'Team Lead':check.lead||'',Region:check.region,
+      Platform:check.platform,Store:check.store,Check:ohRoundLabel(check.round),
+      Status:check.state,'Missing inputs':check.missing.map(ohStatusLabel).join(', ')
+    })));
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(summary),'CDM summary');
+  XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(details),'Check details');
+  XLSX.writeFile(book,'Order_Status_Compliance_'+start+'_to_'+end+'.xlsx');
+}
+
+function ohCheckNeedsFollowUp(check){
+  return check.state==='Incomplete'||check.state==='No inputs';
+}
+
+function renderMemberChecks(members,date,followUpOnly,ownerLabel='Member',periodLabel='this date'){
   const visible=followUpOnly?members.filter(row=>row.followUp):members;
   const rows=visible.map(row=>{
     const status=row.followUp?'Needs follow-up':row.upcoming?'Not yet due':'Compliant';
-    const details=row.checks.map(check=>'<li style="margin:6px 0">'+
-      escHtml([check.store,check.region,check.platform,check.lead?'Lead: '+check.lead:'',
-        check.cycle||(check.round!==undefined&&ohRounds(check.region,date).length>1?ohRoundLabel(check.round):''),check.state].filter(Boolean).join(' · '))+
+    const details=row.checks.filter(check=>!check.date||!followUpOnly||ohCheckNeedsFollowUp(check)).map(check=>'<li style="margin:6px 0">'+
+      escHtml([check.date,check.store,check.region,check.platform,check.lead?'Lead: '+check.lead:'',
+        check.cycle||(check.round!==undefined&&ohRounds(check.region,check.date||date).length>1?ohRoundLabel(check.round):''),check.state].filter(Boolean).join(' · '))+
       (check.missing.length?'<div style="color:var(--text3)">Missing: '+escHtml(check.missing.map(ohStatusLabel).join(', '))+'</div>':'')+
       '</li>').join('');
     return [row.member,...[row.checks.length,row.complete,row.incomplete,row.blank,row.upcoming,status].map(escHtml),
       '<details style="text-align:left"><summary>View checks</summary><ul style="padding-left:16px">'+details+'</ul></details>'];
   });
-  return (rows.length?ohHistoryTable('Member',[],rows,['Required checks','Complete','Incomplete','No inputs','Not yet due','Status','Stores']):
-      '<p>'+(members.length?'No members need follow-up for this date.':'No required checks for this date.')+'</p>');
+  return (rows.length?ohHistoryTable(ownerLabel,[],rows,['Required checks','Complete','Incomplete','No inputs','Not yet due','Status','Stores']):
+      '<p>'+(members.length?'No '+ownerLabel.toLowerCase()+'s need follow-up for ':'No required checks for ')+periodLabel+'.</p>');
 }
 
 function ohHistoryTable(firstLabel,statuses,rows,extraHeaders=[]){
