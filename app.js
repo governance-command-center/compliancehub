@@ -2354,6 +2354,105 @@ const OH_DAILY_DEADLINE='11:00 AM SGT';
 const OH_VN_START='2026-12-02';
 const OH_VN_DEADLINES=['12:30 PM','3:30 PM','7:30 PM'];
 const OH_VN_SINGLE_CHECK_START='2026-12-03';
+// Daily exceptions share the existing per-row remapping and backup path.
+const OH_SIMPLE_START='2026-12-15';
+function ohDaily(sheet,i,date){
+  const entry=sheet.ohCounts?.[i]?.['daily-'+date];
+  if(entry?.status==='No Issue'&&entry.value===0)return entry;
+  if(entry?.status==='With Issue'&&Number.isSafeInteger(entry.value)&&entry.value>0&&entry.remarks?.trim())return entry;
+  return null;
+}
+function ohPrevious(sheet,i,date){
+  const key=Object.keys(sheet.ohCounts?.[i]||{}).filter(k=>k.startsWith('daily-')&&k<'daily-'+date).sort().pop();
+  const last=key&&ohDaily(sheet,i,key.slice(6));
+  return last?.status==='With Issue'?{...last,date:key.slice(6)}:null;
+}
+let ohSearch='',ohMine=false;
+function ohFilterRows(){
+  document.querySelectorAll('#ohDaily tbody tr').forEach(tr=>{
+    tr.hidden=(ohMine&&tr.dataset.mine!=='true')||!tr.cells[0].textContent.toLowerCase().includes(ohSearch.toLowerCase().trim());
+  });
+}
+function ohDailyTable(sheet,region,date,live){
+  const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
+  let clear=0,issues=0,affected=0,pending=0,legacy=0;
+  const rows=(sheet.rows||[]).map((row,i)=>{
+    const platform=ohPlatform(row);
+    if(!row?.[0]||[row[0],row[3]].some(v=>String(v).trim().toUpperCase()==='TOTAL')||!ohTracksPlatform(platform)||!aoRowIsActive(sheet,i))return '';
+    const saved=ohDaily(sheet,i,date);
+    const old=!saved&&ohStatuses(platform,date).every(([id])=>ohHistoryValue(sheet,row,i,id,date,cols,ohRounds(region,date)[0])!==null);
+    const previous=!saved&&ohPrevious(sheet,i,date);
+    const editable=aoIsRowOwner(row);
+    const label=saved?.status||(old?'Checked (legacy)':'Pending');
+    if(saved?.value){issues++;affected+=saved.value;}
+    else if(saved)clear++;
+    else if(old)legacy++;
+    else pending++;
+    const store=row.slice(0,4).join(' · ');
+    const hide=(ohMine&&!editable)||!store.toLowerCase().includes(ohSearch.trim().toLowerCase());
+    const options=[...new Set([label,'No Issue','With Issue'])].map(s=>'<option '+(s===label?'selected disabled':'')+'>'+s+'</option>').join('');
+    return `<tr data-mine="${editable}" data-index="${i}" data-store="${escHtml(JSON.stringify(row.slice(0,4)))}" ${hide?'hidden':''}>
+      <td><b>${escHtml(row[0])} · ${escHtml(row[1]||'')}</b><br><small>${escHtml(row.slice(2,4).join(' · '))}</small></td>
+      <td style="color:${saved?.value?'var(--red)':saved?'var(--green)':'inherit'}">${live&&editable?'<select aria-label="Order status" onchange="ohEditDaily(this,this.value)">'+options+'</select>':label}</td>
+      <td>${saved?.value||'—'}</td><td>${escHtml(saved?.remarks||'')}
+      ${previous?'<div style="color:var(--red)">Open from '+escHtml(previous.date)+' · '+previous.value+' orders · '+escHtml(previous.remarks)+'</div>':''}
+      ${live&&editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit remarks / count</button>':''}</td>
+      <td>${escHtml(saved?.stamp||'—')}</td></tr>`;
+  }).join('');
+  return `<section id="ohDaily" data-region="${escHtml(region)}" data-date="${date}" style="padding:14px;font-size:12px">
+    <style>#ohDaily td,#ohDaily th{padding:10px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+    #ohDaily select,#ohDaily input[type=search]{padding:7px;border:1px solid var(--border);border-radius:6px;color:inherit;background:var(--surface)}</style>
+    <b>${date} &nbsp; · &nbsp; ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' checked (legacy)':''}</b>
+    ${live?`<details style="margin:12px 0"><summary style="cursor:pointer">What to check in Seller Center</summary>
+    ${Object.keys(OH_STATUSES).map(p=>'<p><b>'+p.toUpperCase()+'</b> · '+ohStatuses(p,date).map(ohStatusLabel).join(', ')+'</p>').join('')}
+    Report risks, delays and breaches. Count each affected order once. Select No Issue when all previous issues are resolved.</details>`:''}
+    <input type="search" placeholder="Brand, platform, CDM or lead" style="width:230px" value="${escHtml(ohSearch)}" oninput="ohSearch=this.value;ohFilterRows()">
+    <label><input type="checkbox" ${ohMine?'checked':''} onchange="ohMine=this.checked;ohFilterRows()"> My assignments</label>
+    <div style="overflow:auto;max-height:58vh;margin-top:10px"><table style="width:100%;min-width:690px;border-collapse:collapse;font-size:12px">
+    <thead style="position:sticky;top:0;background:var(--surface)"><tr><th>Brand · Platform<br>CDM · Lead</th><th>Order status</th><th>Affected</th><th style="width:32%">Remarks</th><th>Updated</th></tr></thead>
+    <tbody>${rows}</tbody></table></div></section>`;
+}
+function ohEditDaily(el,status){
+  const tr=el.closest('tr'),i=Number(tr.dataset.index);
+  const {region,date}=el.closest('section').dataset;
+  const sheet=ohTracker()?.sheets[region];
+  if(el.tagName==='SELECT')el.selectedIndex=0;
+  if(!sheet||!aoIsRowOwner(sheet.rows[i]))return;
+  const saved=ohDaily(sheet,i,date),previous=ohPrevious(sheet,i,date);
+  const issue=(status||saved?.status)==='With Issue';
+  const dialog=document.createElement('dialog');
+  dialog.style.cssText='width:min(420px,90vw);margin:auto;border:1px solid var(--border);border-radius:14px;padding:22px;color:var(--text);background:var(--surface)';
+  dialog.innerHTML=`<form><h3>${issue?'With Issue':'No Issue'}</h3><p style="margin:12px 0">${escHtml(sheet.rows[i].slice(0,2).join(' · '))}</p>
+    ${issue?'<label>Affected orders<input class="finput" name="qty" type="number" required min="1" step="1"></label>':previous||saved?.value?'<p>Saving confirms the previous issue is resolved.</p>':''}
+    <label>Remarks ${issue?'(required)':'(optional)'}<textarea class="finput" rows="3" maxlength="1500" name="notes" placeholder="Issue and action taken" ${issue?'required':''}></textarea></label>
+    <p role="alert" style="color:var(--red)"></p><button type="button" class="btn" onclick="this.closest('dialog').close()">Cancel</button> <button class="btn primary" type="submit">Save check</button></form>`;
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  const form=dialog.querySelector('form'),error=form.querySelector('p[role]');
+  if(issue)form.elements.qty.value=saved?.value||'';
+  form.elements.notes.value=saved?.status===(issue?'With Issue':'No Issue')?saved.remarks||'':'';
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const value=issue?Number(form.elements.qty.value):0,remarks=form.elements.notes.value.trim();
+    if(issue&&(!Number.isSafeInteger(value)||value<1||!remarks)){error.textContent='Enter a positive whole number and remarks.';return;}
+    const current=ohTracker()?.sheets[region],row=current?.rows?.[i];
+    if(!row||date!==ohToday(region)||!aoIsRowOwner(row)||!aoRowIsActive(current,i)||JSON.stringify(row.slice(0,4))!==tr.dataset.store||JSON.stringify(ohDaily(current,i,date))!==JSON.stringify(saved)){
+      error.textContent='This row changed. Close and reload before saving.';return;
+    }
+    const key='daily-'+date,entry={status:issue?'With Issue':'No Issue',value,remarks,stamp:ltStamp(),by:CU.username||CU.name||''};
+    const submit=form.querySelector('[type=submit]');
+    submit.disabled=true;
+    try{
+      await fbUpd('trackers/'+OH_KEY+'/sheets/'+region,{['ohCounts/'+i+'/'+key]:entry});
+    }catch(e){submit.disabled=false;error.textContent='Save failed. Please retry.';return;}
+    ((current.ohCounts||={})[i]||={})[key]=entry;
+    dialog.close();
+    renderLiveTrackers();
+    toast('Order check saved.');
+  };
+  dialog.showModal();
+}
+
 function ohToday(region){
   const timeZone=region==='VN'?'Asia/Ho_Chi_Minh':'Asia/Singapore';
   const parts=new Intl.DateTimeFormat('en',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now());
@@ -2418,6 +2517,8 @@ function ohModeTabs(){
   return '<div aria-label="Order status view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
     ohViewButton('Today',ohMode==='today',{mode:'today'})+
     ohViewButton('History',ohMode==='history',{mode:'history'})+
+    ohViewButton('Legacy counts',ohMode==='legacy',{mode:'legacy'})+
+    (CU?.isAdmin?ohViewButton('Manage brands',ohMode==='manage',{mode:'manage'}):'')+
     (CU?.isAdmin?ohViewButton('Member Compliance',ohMode==='compliance',{mode:'compliance'}):'')+'</div>';
 }
 
@@ -2475,9 +2576,13 @@ function ohCollectMemberChecks(tracker,date,asOf,members){
       if(!members.has(member))members.set(member,[]);
       for(const round of ohRounds(region,date)){
         const statuses=ohStatuses(platform,date);
-        const missing=statuses.filter(([id])=>ohHistoryValue(sheet,row,index,id,date,cols,round)===null);
+        let missing=statuses.filter(([id])=>ohHistoryValue(sheet,row,index,id,date,cols,round)===null);
+        if(date>=OH_SIMPLE_START){
+          if(ohDaily(sheet,index,date))missing=[];
+          else if(missing.length===statuses.length)missing=[['daily','Daily check']];
+        }
         const state=missing.length===0?'Complete':asOf<ohComplianceDeadline(region,date,round)?'Not yet due':
-          missing.length===statuses.length?'No inputs':'Incomplete';
+          (missing[0]?.[0]==='daily'||missing.length===statuses.length)?'No inputs':'Incomplete';
         members.get(member).push({date,store,region,platform:row[1],lead:row[3],round,state,missing});
       }
     });
@@ -2970,6 +3075,7 @@ function ohDashboard(date){
   if(!t||!date)return null;
   const filled=function(v){return v!==null&&v!==undefined&&String(v).trim()!==''&&String(v).trim().toUpperCase()!=='OFF';};
   let total=0,done=0;
+  let issues=0,clear=0,affected=0;
   const regions=[],ownerNames=new Set();
   OH_REGIONS.forEach(function(key){
     const sh=t.sheets&&t.sheets[key];if(!sh||date>ohToday(key))return;
@@ -2990,7 +3096,9 @@ function ohDashboard(date){
         });
       }
       const platformProgress=platforms.get(platform);
-      const completedRounds=rounds.filter(round=>statuses.every(([id])=>
+      const daily=ohDaily(sh,ri,date);
+      if(daily?.value){issues++;affected+=daily.value;}else if(daily)clear++;
+      const completedRounds=rounds.filter(round=>daily||statuses.every(([id])=>
         filled(ohReadCount(sh,row,ri,id,date,cols,round))
       ));
       rounds.forEach((round,index)=>{if(completedRounds.includes(round))platformProgress.roundDone[index]++;});
@@ -3015,7 +3123,7 @@ function ohDashboard(date){
     const m=(D.members||[]).find(function(x){return x&&x.name&&x.name.trim().toLowerCase()===nm;});
     if(m&&m.username)owners.push(m.username);
   });
-  return {status:status,total:total,done:done,regions:regions,owners:owners};
+  return {issues,clear,affected,status:status,total:total,done:done,regions:regions,owners:owners};
 }
 
 // Expanded/collapsed state of the per-platform breakdown on the dashboard (kept across live re-renders).
@@ -3089,6 +3197,7 @@ function buildOrderHealthDashboardRow(progress,date){
     <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button><button type="button" class="oh-open" onclick="ohToggleDash()" aria-expanded="${ohDashOpen}">${ohDashOpen?'Hide details':'Details'}</button></div>
       ${bar}
+      ${date>=OH_SIMPLE_START?'<small>'+progress.clear+' No Issue · '+progress.issues+' With Issue · '+progress.affected+' affected orders · '+(total-done)+' Pending</small>':''}
       <div class="oh-pills">${pills}</div>
       ${detail}</td>
     <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
@@ -9771,8 +9880,13 @@ function buildTrackerContent(key){
     const deadline=ohDeadline(_activeTrackerSheet,today);
     const deadlineHtml=ohMode==='today'&&deadline
       ?'<p style="padding:0 14px;font-size:12px"><strong>Daily deadline</strong> '+deadline+'</p>':'';
+    if(ohMode==='today')return ohModeTabs()+tabsHtml+deadlineHtml+ohDailyTable(sh,_activeTrackerSheet,today,true);
+    if(ohMode==='history'){
+      const day=ohAnchor>=OH_SIMPLE_START&&ohAnchor<=today?ohAnchor:today;
+      return ohModeTabs()+tabsHtml+'<label style="padding:14px">Check date <input type="date" min="'+OH_SIMPLE_START+'" max="'+today+'" value="'+day+'" onchange="ohSetView({anchor:this.value})"></label>'+ohDailyTable(sh,_activeTrackerSheet,day,false);
+    }
     return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+deadlineHtml+
-      (ohMode==='history'?ohHistory(sh,view,today,_activeTrackerSheet):buildAOTable(key,_activeTrackerSheet,sh));
+      (ohMode!=='manage'||!CU?.isAdmin?ohHistory(sh,view,today,_activeTrackerSheet):buildAOTable(key,_activeTrackerSheet,sh));
   }
   return complianceNav+tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
 }
@@ -11036,7 +11150,7 @@ function ltExport(key){
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(data),name);
   });
   if(t.ohLinked){
-    const counts=[['Region','Brand','Platform','Date','Order Status','Count','Updated','Check']];
+    const counts=[['Region','Brand','Platform','Date','Order Status','Count','Updated','Check','Remarks','Submitted by']];
     Object.entries(t.sheets||{}).forEach(([region,sh])=>{
       (sh.rows||[]).forEach((row,ri)=>{
         if(!row?.[0]||String(row[3]||'').toUpperCase()==='TOTAL')return;
@@ -11045,6 +11159,7 @@ function ltExport(key){
           const date=key.slice(split+1);
           const platform=ohPlatform(row);
           const field=key.slice(0,split);
+          if(field==='daily'){counts.push([region,row[0],row[1],date,entry.status,entry.value,entry.stamp,'Daily',entry.remarks,entry.by]);continue;}
           const check=field.match(/^check([23])_(.+)$/);
           const fieldId=check?check[2]:field;
           const status=ohStatuses(platform,date).find(([id])=>String(id)===fieldId)
