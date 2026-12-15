@@ -2373,6 +2373,10 @@ function ohFilterRows(){
     tr.hidden=(ohMine&&tr.dataset.mine!=='true')||!tr.cells[0].textContent.toLowerCase().includes(ohSearch.toLowerCase().trim());
   });
 }
+// Firebase may return sparse spreadsheet rows as objects with numeric keys.
+function ohStoreFields(row){
+  return [row[0],row[1],row[2],row[3]];
+}
 function ohDailyTable(sheet,region,date,live){
   const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
   let clear=0,issues=0,affected=0,pending=0,legacy=0;
@@ -2388,11 +2392,11 @@ function ohDailyTable(sheet,region,date,live){
     else if(saved)clear++;
     else if(old)legacy++;
     else pending++;
-    const store=row.slice(0,4).join(' · ');
+    const store=ohStoreFields(row).join(' · ');
     const hide=(ohMine&&!editable)||!store.toLowerCase().includes(ohSearch.trim().toLowerCase());
     const options=[...new Set([label,'No Issue','With Issue'])].map(s=>'<option '+(s===label?'selected disabled':'')+'>'+s+'</option>').join('');
-    return `<tr data-mine="${editable}" data-index="${i}" data-store="${escHtml(JSON.stringify(row.slice(0,4)))}" ${hide?'hidden':''}>
-      <td><b>${escHtml(row[0])} · ${escHtml(row[1]||'')}</b><br><small>${escHtml(row.slice(2,4).join(' · '))}</small></td>
+    return `<tr data-mine="${editable}" data-index="${i}" data-store="${escHtml(JSON.stringify(ohStoreFields(row)))}" ${hide?'hidden':''}>
+      <td><b>${escHtml(row[0])} · ${escHtml(row[1]||'')}</b><br><small>${escHtml(ohStoreFields(row).slice(2).join(' · '))}</small></td>
       <td style="color:${saved?.value?'var(--red)':saved?'var(--green)':'inherit'}">${live&&editable?'<select aria-label="Order status" onchange="ohEditDaily(this,this.value)">'+options+'</select>':label}</td>
       <td>${saved?.value||'—'}</td><td>${escHtml(saved?.remarks||'')}
       ${previous?'<div style="color:var(--red)">Open from '+escHtml(previous.date)+' · '+previous.value+' orders · '+escHtml(previous.remarks)+'</div>':''}
@@ -2422,7 +2426,7 @@ function ohEditDaily(el,status){
   const issue=(status||saved?.status)==='With Issue';
   const dialog=document.createElement('dialog');
   dialog.style.cssText='width:min(420px,90vw);margin:auto;border:1px solid var(--border);border-radius:14px;padding:22px;color:var(--text);background:var(--surface)';
-  dialog.innerHTML=`<form><h3>${issue?'With Issue':'No Issue'}</h3><p style="margin:12px 0">${escHtml(sheet.rows[i].slice(0,2).join(' · '))}</p>
+  dialog.innerHTML=`<form><h3>${issue?'With Issue':'No Issue'}</h3><p style="margin:12px 0">${escHtml(ohStoreFields(sheet.rows[i]).slice(0,2).join(' · '))}</p>
     ${issue?'<label>Affected orders<input class="finput" name="qty" type="number" required min="1" step="1"></label>':previous||saved?.value?'<p>Saving confirms the previous issue is resolved.</p>':''}
     <label>Remarks ${issue?'(required)':'(optional)'}<textarea class="finput" rows="3" maxlength="1500" name="notes" placeholder="Issue and action taken" ${issue?'required':''}></textarea></label>
     <p role="alert" style="color:var(--red)"></p><button type="button" class="btn" onclick="this.closest('dialog').close()">Cancel</button> <button class="btn primary" type="submit">Save check</button></form>`;
@@ -2436,7 +2440,7 @@ function ohEditDaily(el,status){
     const value=issue?Number(form.elements.qty.value):0,remarks=form.elements.notes.value.trim();
     if(issue&&(!Number.isSafeInteger(value)||value<1||!remarks)){error.textContent='Enter a positive whole number and remarks.';return;}
     const current=ohTracker()?.sheets[region],row=current?.rows?.[i];
-    if(!row||date!==ohToday(region)||!aoIsRowOwner(row)||!aoRowIsActive(current,i)||JSON.stringify(row.slice(0,4))!==tr.dataset.store||JSON.stringify(ohDaily(current,i,date))!==JSON.stringify(saved)){
+    if(!row||date!==ohToday(region)||!aoIsRowOwner(row)||!aoRowIsActive(current,i)||JSON.stringify(ohStoreFields(row))!==tr.dataset.store||JSON.stringify(ohDaily(current,i,date))!==JSON.stringify(saved)){
       error.textContent='This row changed. Close and reload before saving.';return;
     }
     const key='daily-'+date,entry={status:issue?'With Issue':'No Issue',value,remarks,stamp:ltStamp(),by:CU.username||CU.name||''};
