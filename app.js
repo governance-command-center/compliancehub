@@ -2383,7 +2383,7 @@ function ohDailyTable(sheet,region,date,live){
     const old=!saved&&ohStatuses(platform,date).every(([id])=>ohHistoryValue(sheet,row,i,id,date,cols,ohRounds(region,date)[0])!==null);
     const previous=!saved&&ohPrevious(sheet,i,date);
     const editable=aoIsRowOwner(row);
-    const label=saved?.status||(old?'Checked (legacy)':'Pending');
+    const label=saved?.status||(old?'Previously checked':'Pending');
     if(saved?.value){issues++;affected+=saved.value;}
     else if(saved)clear++;
     else if(old)legacy++;
@@ -2402,7 +2402,7 @@ function ohDailyTable(sheet,region,date,live){
   return `<section id="ohDaily" data-region="${escHtml(region)}" data-date="${date}" style="padding:14px;font-size:12px">
     <style>#ohDaily td,#ohDaily th{padding:10px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
     #ohDaily select,#ohDaily input[type=search]{padding:7px;border:1px solid var(--border);border-radius:6px;color:inherit;background:var(--surface)}</style>
-    <b>${date} &nbsp; · &nbsp; ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' checked (legacy)':''}</b>
+    <b>${date} &nbsp; · &nbsp; ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' previously checked':''}</b>
     ${live?`<details style="margin:12px 0"><summary style="cursor:pointer">What to check in Seller Center</summary>
     ${Object.keys(OH_STATUSES).map(p=>'<p><b>'+p.toUpperCase()+'</b> · '+ohStatuses(p,date).map(ohStatusLabel).join(', ')+'</p>').join('')}
     Report risks, delays and breaches. Count each affected order once. Select No Issue when all previous issues are resolved.</details>`:''}
@@ -2517,9 +2517,7 @@ function ohModeTabs(){
   return '<div aria-label="Order status view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
     ohViewButton('Today',ohMode==='today',{mode:'today'})+
     ohViewButton('History',ohMode==='history',{mode:'history'})+
-    ohViewButton('Legacy counts',ohMode==='legacy',{mode:'legacy'})+
-    (CU?.isAdmin?ohViewButton('Manage brands',ohMode==='manage',{mode:'manage'}):'')+
-    (CU?.isAdmin?ohViewButton('Member Compliance',ohMode==='compliance',{mode:'compliance'}):'')+'</div>';
+    (CU?.isAdmin?ohViewButton('Compliance',ohMode==='compliance',{mode:'compliance'}):'')+'</div>';
 }
 
 function ohHistoryDates(anchor,period,today){
@@ -9542,6 +9540,7 @@ function renderLiveTrackers(){
     if(ltCanManage){
       if(activeT.ohLinked){
         linkedBtn='<span style="font-size:11px;background:var(--orange-light);color:var(--orange);padding:3px 10px;border-radius:20px;font-weight:700">📎 Order Status Dashboard Linked</span>'
+          +' '+ohViewButton(ohMode==='manage'?'Back to Today':'Manage brands',ohMode==='manage',{mode:ohMode==='manage'?'today':'manage'})
           +' <button class="btn sm" onclick="ohOpenImport()">Import Excel</button>'
           +' <button class="btn sm" onclick="ohSyncFromAO()" title="Add any brands from the Abnormal Order tracker that are missing here" style="font-size:11px">↻ Sync brands from AO</button>';
       } else if(activeT.aoLinked){
@@ -9612,6 +9611,7 @@ function renderLiveTrackers(){
 
 
 function ltSelectOrderHealth(){
+  ohMode='today';
   const t=ohTracker();
   if(!t){
     if(CU.isAdmin){ohSetupTracker();return;}
@@ -9623,7 +9623,7 @@ function ltSelectOrderHealth(){
   else showPage('live-trackers');
 }
 
-function ltSelect(key){_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
+function ltSelect(key){if(key===OH_KEY)ohMode='today';_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
 
 const trackerComplianceViews=new Map();
 
@@ -9870,6 +9870,7 @@ function buildTrackerContent(key){
       +(isDefaultWin?'':'<span style="font-size:10px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;padding:2px 8px;border-radius:20px">📌 Older weeks shown — view only, for reference</span>')
     +'</div>';
   }
+  if(t.ohLinked&&(!['today','history','manage','compliance'].includes(ohMode)||(!CU?.isAdmin&&['manage','compliance'].includes(ohMode))))ohMode='today';
   if(t.ohLinked&&ohMode==='compliance'){
     if(CU?.isAdmin)return ohModeTabs()+ohComplianceView(t);
     ohMode='today';
@@ -9885,8 +9886,7 @@ function buildTrackerContent(key){
       const day=ohAnchor>=OH_SIMPLE_START&&ohAnchor<=today?ohAnchor:today;
       return ohModeTabs()+tabsHtml+'<label style="padding:14px">Check date <input type="date" min="'+OH_SIMPLE_START+'" max="'+today+'" value="'+day+'" onchange="ohSetView({anchor:this.value})"></label>'+ohDailyTable(sh,_activeTrackerSheet,day,false);
     }
-    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+deadlineHtml+
-      (ohMode!=='manage'||!CU?.isAdmin?ohHistory(sh,view,today,_activeTrackerSheet):buildAOTable(key,_activeTrackerSheet,sh));
+    return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+buildAOTable(key,_activeTrackerSheet,sh);
   }
   return complianceNav+tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
 }
