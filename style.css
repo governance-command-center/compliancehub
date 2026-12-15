@@ -772,3 +772,38 @@ button:focus-visible, a:focus-visible {
 @media(max-width:1350px){.dash-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1120px){.dash-layout-admin{grid-template-columns:minmax(0,1fr)}.dash-sidebar{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.dash-overview,.dash-layout-admin .dash-overview,.dash-sidebar{grid-template-columns:minmax(0,1fr)}}
+
+
+/* ── Order Status Monitoring: same grid look as Abnormal Order / Finance trackers ── */
+.oh-daily{padding:14px;font-size:12px}
+.oh-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}
+.oh-date{font-size:13px;font-weight:800;color:var(--text);margin-right:4px}
+.oh-chip{display:inline-flex;align-items:center;padding:3px 9px;border-radius:20px;font-size:10px;font-weight:700;border:1px solid transparent;white-space:nowrap;font-variant-numeric:tabular-nums}
+.oh-counts{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.oh-green{color:var(--green);background:var(--green-light);border-color:var(--green-mid,#bbf7d0)}
+.oh-red{color:var(--red);background:var(--red-light);border-color:var(--red-mid)}
+.oh-yellow{color:#92400e;background:var(--yellow-light);border-color:#fde68a}
+.oh-blue{color:var(--blue);background:var(--blue-light);border-color:var(--blue-mid)}
+.oh-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-bottom:10px}
+.oh-toolbar input[type=search]{width:240px;padding:6px 12px;border:1px solid var(--border);border-radius:20px;font:inherit;font-size:12px;color:var(--text);background:var(--surface)}
+.oh-toolbar input[type=search]:focus{outline:none;border-color:var(--blue);background:var(--blue-light)}
+.oh-toolbar label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer}
+.oh-help{margin-bottom:10px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;font-size:12px;color:var(--text2)}
+.oh-help summary{cursor:pointer;font-weight:700;color:var(--text)}
+.oh-help p{margin:6px 0 0}
+.oh-scroll{overflow:auto;max-height:calc(100vh - 300px);border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-card)}
+.oh-table{width:100%;min-width:720px;border-collapse:collapse;font-size:12px}
+.oh-table thead th{position:sticky;top:0;z-index:3;background:#f0f4f8;padding:8px 10px;border:1px solid var(--border);font-size:10px;font-weight:700;text-transform:uppercase;color:var(--text3);text-align:left;white-space:nowrap}
+.oh-table th.c,.oh-table td.oh-num,.oh-table td.oh-act{text-align:center}
+.oh-table tbody td{padding:7px 10px;border:1px solid var(--border);vertical-align:middle;overflow-wrap:anywhere;background:var(--surface)}
+.oh-table tbody tr[data-index]:hover td{background:#f5f8ff}
+.oh-table tr.oh-issue td:first-child{border-left:3px solid var(--red)}
+.oh-table tr.oh-group td{position:sticky;left:0;background:#eef2f7;padding:4px 12px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--text3)}
+.oh-brand b{font-weight:600}
+.oh-brand small{display:block;margin-top:1px;font-size:10px;color:var(--text4)}
+.oh-tag{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:20px;background:var(--bg,#f1f5f9);border:1px solid var(--border);font-size:10px;font-weight:600;color:var(--text3)}
+.oh-num{font-weight:700;font-variant-numeric:tabular-nums}
+.oh-upd{font-size:11px;color:var(--text3);white-space:nowrap}
+.oh-open-issue{margin-top:4px;padding:3px 8px;border-radius:6px;background:var(--red-light);border:1px solid var(--red-mid);color:var(--red);font-size:11px}
+.oh-pill{display:inline-block;padding:2px 9px;border-radius:20px;border:1px solid;font-size:11px;font-weight:700;font-family:inherit;white-space:nowrap}
+select.oh-pill{cursor:pointer;appearance:auto}

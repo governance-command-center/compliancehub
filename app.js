@@ -2369,9 +2369,12 @@ function ohPrevious(sheet,i,date){
 }
 let ohSearch='',ohMine=false;
 function ohFilterRows(){
-  document.querySelectorAll('#ohDaily tbody tr').forEach(tr=>{
-    tr.hidden=(ohMine&&tr.dataset.mine!=='true')||!tr.cells[0].textContent.toLowerCase().includes(ohSearch.toLowerCase().trim());
+  const q=ohSearch.toLowerCase().trim(),seen=new Set();
+  document.querySelectorAll('#ohDaily tbody tr[data-index]').forEach(tr=>{
+    tr.hidden=(ohMine&&tr.dataset.mine!=='true')||!tr.cells[0].textContent.toLowerCase().includes(q);
+    if(!tr.hidden)seen.add(tr.dataset.group);
   });
+  document.querySelectorAll('#ohDaily tr.oh-group').forEach(tr=>{tr.hidden=!seen.has(tr.dataset.group);});
 }
 // Firebase may return sparse spreadsheet rows as objects with numeric keys.
 function ohStoreFields(row){
@@ -2398,42 +2401,79 @@ function ohBreakdown(checks){
   const count=label=>checks.filter(c=>c.result===label).length;
   return {'No Issue':count('No Issue'),'With Issue':count('With Issue'),'Affected orders':checks.reduce((n,c)=>n+(c.daily?.value||0),0),'Previously checked':count('Previously checked'),'Pending':count('Pending')};
 }
+function ohTone(saved,label){
+  return saved?.value?'red':saved?'green':label==='Previously checked'?'blue':'yellow';
+}
 function ohDailyTable(sheet,region,date,live){
   const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
   let clear=0,issues=0,affected=0,pending=0,legacy=0;
-  const rows=(sheet.rows||[]).map((row,i)=>{
-    if(!ohEligible(sheet,i,row))return '';
+  const entries=[];
+  (sheet.rows||[]).forEach((row,i)=>{
+    if(!ohEligible(sheet,i,row))return;
     const {daily:saved,result:label}=ohResult(sheet,row,i,date,cols,ohRounds(region,date)[0]);
     const old=label==='Previously checked';
     const previous=!saved&&ohPrevious(sheet,i,date);
     const editable=aoIsRowOwner(row);
-
     if(saved?.value){issues++;affected+=saved.value;}
     else if(saved)clear++;
     else if(old)legacy++;
     else pending++;
     const store=ohStoreFields(row).join(' · ');
     const hide=(ohMine&&!editable)||!store.toLowerCase().includes(ohSearch.trim().toLowerCase());
+    entries.push({i,row,saved,label,previous,editable,hide,cdm:String(row[2]||'').trim()});
+  });
+  // Group by CDM (same clustering as the Abnormal Order tracker), unassigned last.
+  entries.sort((x,y)=>{
+    const a=x.cdm.toLowerCase(),b=y.cdm.toLowerCase();
+    if(a!==b){if(!a)return 1;if(!b)return -1;return a<b?-1:1;}
+    const p=String(x.row[0]||'').toLowerCase(),q=String(y.row[0]||'').toLowerCase();
+    return p!==q?(p<q?-1:1):x.i-y.i;
+  });
+  const colCount=live?6:5;
+  const visibleIn=new Map();
+  entries.forEach(e=>{if(!e.hide)visibleIn.set(e.cdm.toLowerCase(),(visibleIn.get(e.cdm.toLowerCase())||0)+1);});
+  let prevGroup=null;
+  const rows=entries.map(({i,row,saved,label,previous,editable,hide,cdm})=>{
+    const key=cdm.toLowerCase();
+    let group='';
+    if(key!==prevGroup){
+      prevGroup=key;
+      group=`<tr class="oh-group" data-group="${escHtml(key)}" ${visibleIn.get(key)?'':'hidden'}><td colspan="${colCount}">👤 CDM: ${escHtml(cdm||'— Unassigned —')}</td></tr>`;
+    }
+    const tone=ohTone(saved,label);
     const options=[...new Set([label,'No Issue','With Issue'])].map(s=>'<option '+(s===label?'selected disabled':'')+'>'+s+'</option>').join('');
-    return `<tr data-mine="${editable}" data-index="${i}" data-store="${escHtml(JSON.stringify(ohStoreFields(row)))}" ${hide?'hidden':''}>
-      <td><b>${escHtml(row[0])} · ${escHtml(row[1]||'')}</b><br><small>${escHtml(ohStoreFields(row).slice(2).join(' · '))}</small></td>
-      <td style="color:${saved?.value?'var(--red)':saved?'var(--green)':'inherit'}">${live&&editable?'<select aria-label="Order status" onchange="ohEditDaily(this,this.value)">'+options+'</select>':label}</td>
-      <td>${saved?.value||'-'}</td><td>${escHtml(saved?.remarks||(previous?'':'-'))}
-      ${previous?'<div style="color:var(--red)">Open from '+escHtml(previous.date)+' · '+previous.value+' orders · '+escHtml(previous.remarks)+'</div>':''}
-      </td><td>${escHtml(saved?.stamp||'—')}</td>
-      ${live?'<td>'+(editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit</button>':'')+'</td>':''}</tr>`;
-  }).join('');
-  return `<section id="ohDaily" data-region="${escHtml(region)}" data-date="${date}" style="padding:14px;font-size:12px">
-    <style>#ohDaily td,#ohDaily th{padding:10px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
-    #ohDaily select,#ohDaily input[type=search]{padding:7px;border:1px solid var(--border);border-radius:6px;color:inherit;background:var(--surface)}</style>
-    <b>${date} · ${clear+issues+legacy}/${clear+issues+legacy+pending} complete · ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' previously checked':''}</b>
-    ${live?`<details style="margin:12px 0"><summary style="cursor:pointer">What to check in Seller Center</summary>
+    const statusCell=live&&editable
+      ?`<select class="oh-pill oh-${tone}" aria-label="Order status" onchange="ohEditDaily(this,this.value)">${options}</select>`
+      :`<span class="oh-pill oh-${tone}">${escHtml(label)}</span>`;
+    return group+`<tr class="${saved?.value?'oh-issue':''}" data-mine="${editable}" data-group="${escHtml(key)}" data-index="${i}" data-store="${escHtml(JSON.stringify(ohStoreFields(row)))}" ${hide?'hidden':''}>
+      <td class="oh-brand"><b>${escHtml(row[0])}</b> <span class="oh-tag">${escHtml(row[1]||'')}</span><small>${escHtml(ohStoreFields(row).slice(2).join(' · '))}</small></td>
+      <td>${statusCell}</td>
+      <td class="oh-num">${saved?.value||'–'}</td>
+      <td>${escHtml(saved?.remarks||(previous?'':'–'))}${previous?'<div class="oh-open-issue">Open from '+escHtml(previous.date)+' · '+previous.value+' orders · '+escHtml(previous.remarks)+'</div>':''}</td>
+      <td class="oh-upd">${escHtml(saved?.stamp||'—')}</td>
+      ${live?'<td class="oh-act">'+(editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit</button>':'')+'</td>':''}</tr>`;
+  }).join('')||`<tr><td colspan="${colCount}" class="empty-state" style="padding:32px;text-align:center;color:var(--text4)">No active brands in this sheet.</td></tr>`;
+  const complete=clear+issues+legacy,totalChecks=complete+pending;
+  const chip=(tone,text)=>`<span class="oh-chip oh-${tone}">${text}</span>`;
+  return `<section id="ohDaily" class="oh-daily" data-region="${escHtml(region)}" data-date="${date}">
+    <div class="oh-summary">
+      <span class="oh-date">${date}</span>
+      ${chip(complete===totalChecks&&totalChecks?'green':'blue',complete+'/'+totalChecks+' complete')}
+      ${chip('green',clear+' No Issue')}
+      ${chip('red',issues+' With Issue')}
+      ${chip('red',affected+' affected orders')}
+      ${chip('yellow',pending+' Pending')}
+      ${legacy?chip('blue',legacy+' previously checked'):''}
+    </div>
+    <div class="oh-toolbar">
+      <input type="search" placeholder="Brand, platform, CDM or lead" value="${escHtml(ohSearch)}" oninput="ohSearch=this.value;ohFilterRows()">
+      <label><input type="checkbox" ${ohMine?'checked':''} onchange="ohMine=this.checked;ohFilterRows()"> My assignments</label>
+    </div>
+    ${live?`<details class="oh-help"><summary>What to check in Seller Center</summary>
     ${Object.keys(OH_STATUSES).map(p=>'<p><b>'+p.toUpperCase()+'</b> · '+ohStatuses(p,date).map(ohStatusLabel).join(', ')+'</p>').join('')}
-    Report risks, delays and breaches. Count each affected order once. Select No Issue when all previous issues are resolved.</details>`:''}
-    <input type="search" placeholder="Brand, platform, CDM or lead" style="width:230px" value="${escHtml(ohSearch)}" oninput="ohSearch=this.value;ohFilterRows()">
-    <label><input type="checkbox" ${ohMine?'checked':''} onchange="ohMine=this.checked;ohFilterRows()"> My assignments</label>
-    <div style="overflow:auto;max-height:58vh;margin-top:10px"><table style="width:100%;min-width:690px;border-collapse:collapse;font-size:12px">
-    <thead style="position:sticky;top:0;background:var(--surface)"><tr><th>Brand · Platform<br>CDM · Lead</th><th>Order status</th><th>Affected</th><th style="width:32%">Remarks</th><th>Updated</th>${live?'<th>Action</th>':''}</tr></thead>
+    <p>Report risks, delays and breaches. Count each affected order once. Select No Issue when all previous issues are resolved.</p></details>`:''}
+    <div class="oh-scroll"><table class="oh-table">
+    <thead><tr><th>Brand · Platform</th><th>Order status</th><th class="c">Affected</th><th style="width:32%">Remarks</th><th>Updated</th>${live?'<th class="c">Action</th>':''}</tr></thead>
     <tbody>${rows}</tbody></table></div></section>`;
 }
 async function ohEditDaily(el,status){
@@ -3185,14 +3225,6 @@ function buildOrderHealthDashboardRow(progress,date){
       +'</div>'+tipTpl(tip)
     +'</div>';
   }).join('');
-  // 2) Overall bar line – same markup as the Monthly report rows.
-  const bar='<div style="display:flex;align-items:center;gap:6px;margin-top:5px;margin-bottom:3px">'
-    +'<div style="flex:1;height:5px;background:#e2e8f0;border-radius:3px;overflow:hidden;min-width:60px">'
-      +'<div style="height:100%;width:'+pct+'%;background:'+barCol+';border-radius:3px;transition:width .4s cubic-bezier(.4,0,.2,1)"></div>'
-    +'</div>'
-    +'<span style="font-size:10px;font-weight:800;color:'+barCol+';min-width:34px">'+pct+'%</span>'
-    +'<span style="font-size:10px;color:var(--text3)">'+done+'/'+total+' brands</span>'
-  +'</div>';
   // 3) Optional full breakdown (the previous detailed view), collapsed by default.
   const detail=ohDashOpen?'<div class="oh-regs">'+regions.map(function(r){
     const col=colOf(r.pct);
@@ -3221,12 +3253,15 @@ function buildOrderHealthDashboardRow(progress,date){
     const name=escHtml(getMN(username));
     return '<span class="av" title="'+name+'" style="width:20px;height:20px;font-size:8px;margin-right:-2px">'+escHtml(ini(getMN(username)))+'</span>';
   }).join('')+(owners.length>4?' <span style="font-size:11px;color:var(--text3)">+'+(owners.length-4)+'</span>':'');
-  return `<tr>
-    <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
+  const chip=(tone,text)=>'<span class="oh-chip oh-'+tone+'">'+text+'</span>';
+  const counts=date>=OH_SIMPLE_START
+    ?'<div class="oh-counts">'+chip('green',progress.clear+' No Issue')+chip('red',progress.issues+' With Issue')+chip('red',progress.affected+' affected orders')
+      +((done-progress.clear-progress.issues)>0?chip('blue',(done-progress.clear-progress.issues)+' previously checked'):'')+chip('yellow',(total-done)+' Pending')+'</div>':'';
+  return `<tr class="${status==='Done'?'status-done':status==='Ongoing'?'status-ongoing':'status-pending'}">
+    <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Order Status</span></div>
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button><button type="button" class="oh-open" onclick="ohToggleDash()" aria-expanded="${ohDashOpen}">${ohDashOpen?'Hide details':'Details'}</button></div>
-      ${bar}
-      ${date>=OH_SIMPLE_START?'<small>'+progress.clear+' No Issue · '+progress.issues+' With Issue · '+progress.affected+' affected orders · '+(done-progress.clear-progress.issues)+' previously checked · '+(total-done)+' Pending</small>':''}
       <div class="oh-pills">${pills}</div>
+      ${counts}
       ${detail}</td>
     <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
     <td style="width:13%;text-align:center">${(deadlines.length?deadlines:['—']).map(deadline=>'<div><span class="dl-chip">'+deadline+'</span></div>').join('')}</td>
