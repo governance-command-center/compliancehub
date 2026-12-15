@@ -2384,14 +2384,14 @@ function ohEligible(sheet,i,row){
   return !!String(row?.[0]??'').trim()&&![row[0],row[3]].some(v=>String(v).trim().toUpperCase()==='TOTAL')&&
     aoRowIsActive(sheet,i)&&ohTracksPlatform(ohPlatform(row));
 }
-// Honor completed queue checks on rollout day without inferring an issue status.
+// Only pre-rollout reports use queue counts.
 function ohResult(sheet,row,i,date,cols,round){
   const daily=date>=OH_SIMPLE_START?ohDaily(sheet,i,date):null;
   if(daily)return {daily,result:daily.status,complete:true,missing:[]};
-  if(date<=OH_SIMPLE_START){
+  if(date<OH_SIMPLE_START){
     const fields=ohStatuses(ohPlatform(row),date);
     const missing=fields.filter(([id])=>ohHistoryValue(sheet,row,i,id,date,cols,round)===null);
-    if(!missing.length)return {result:'Previously checked',complete:true,missing};
+    if(!missing.length)return {result:'Complete',complete:true,missing};
     if(date<OH_SIMPLE_START&&missing.length<fields.length)return {result:'Incomplete',complete:false,missing};
     if(date<OH_SIMPLE_START)return {result:'Pending',complete:false,missing};
   }
@@ -2399,24 +2399,69 @@ function ohResult(sheet,row,i,date,cols,round){
 }
 function ohBreakdown(checks){
   const count=label=>checks.filter(c=>c.result===label).length;
-  return {'No Issue':count('No Issue'),'With Issue':count('With Issue'),'Affected orders':checks.reduce((n,c)=>n+(c.daily?.value||0),0),'Previously checked':count('Previously checked'),'Pending':count('Pending')};
+  return {'No Issue':count('No Issue'),'With Issue':count('With Issue'),'Affected orders':checks.reduce((n,c)=>n+(c.daily?.value||0),0),'Pending':count('Pending')};
 }
 function ohTone(saved,label){
-  return saved?.value?'red':saved?'green':label==='Previously checked'?'blue':'yellow';
+  return saved?.value?'red':saved?'green':'yellow';
+}
+const ohRange={from:'',to:'',day:'',filter:'All'};
+function ohReviewChange(field,value){
+  if(field==='day')ohRange.day=ohRange.day===value?'':value;
+  else{
+    if(field==='from'||field==='to'){
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return;
+      ohRange.day='';
+    }
+    ohRange[field]=value;
+  }
+  renderLiveTrackers();
+}
+function ohReviewDays(sheet,region,today){
+  const to=ohRange.to>=OH_SIMPLE_START&&ohRange.to<=today?ohRange.to:today;
+  const ago=new Date(to+'T12:00:00');
+  ago.setDate(ago.getDate()-6);
+  const from=ohRange.from>=OH_SIMPLE_START?ohRange.from:[ds(ago),OH_SIMPLE_START].sort().pop();
+  const controls=`<div class="oh-toolbar" style="display:flex;gap:14px;flex-wrap:wrap">
+    <strong>Daily history · ${escHtml(region)}</strong>
+    <label>From <input type="date" value="${from}" min="${OH_SIMPLE_START}" max="${today}" onchange="ohReviewChange('from',this.value)"></label>
+    <label>To <input type="date" value="${to}" min="${OH_SIMPLE_START}" max="${today}" onchange="ohReviewChange('to',this.value)"></label>
+    <button class="btn sm" onclick="ohRange.from=ohRange.to=ohRange.day='';renderLiveTrackers()">Last 7 days</button></div>`;
+  if(from>to)return controls+'<p>Choose a start date on or before the end date.</p>';
+  const stores=[];
+  (sheet.rows||[]).forEach((row,i)=>{if(ohEligible(sheet,i,row))stores.push({row,i});});
+  const rows=[];
+  let details='';
+  for(const day=new Date(to+'T12:00:00');ds(day)>=from;day.setDate(day.getDate()-1)){
+    const date=ds(day);
+    const checks=stores.map(({row,i})=>({row,...ohResult(sheet,row,i,date,[],0)}));
+    const counts=ohBreakdown(checks),done=checks.length-counts.Pending;
+    const selected=date===ohRange.day;
+    rows.push([date,done+'/'+checks.length+' complete',String(counts['No Issue']),String(counts['With Issue']),String(counts['Affected orders']),String(counts.Pending),
+      `<button class="btn sm" aria-expanded="${selected}" onclick="ohReviewChange('day','${date}')">${selected?'Hide':'View stores'}</button>`]);
+    if(selected){
+      const buttons=['All','With Issue','Pending','No Issue'].map(s=>`<button class="btn sm ${s===ohRange.filter?'primary':''}" onclick="ohReviewChange('filter','${s}')">${s}</button>`).join(' ');
+      const lines=checks.filter(c=>ohRange.filter==='All'||c.result===ohRange.filter).map(({row,result,daily})=>
+        [row[0],...[row[1],row[2],result,daily?.value,daily?.remarks,daily?.stamp].map(x=>escHtml(x||'-'))]);
+      details=`<h3 style="margin:16px 0 8px">Store details · ${date}</h3>${buttons}<div style="margin-top:10px">${lines.length?ohHistoryTable('Store',[],lines,['Platform','CDM','Status','Affected orders','Remarks','Updated']):'No matching stores.'}</div>`;
+    }
+  }
+  return '<section class="oh-daily" style="padding:14px;font-size:12px">'+controls+
+    '<p style="margin:12px 0">Daily checks since Dec 15, 2026, based on current active stores and assignments.</p>'+
+    '<div style="max-height:36vh;overflow:auto">'+ohHistoryTable('Date',[],rows,['Completion','No Issue','With Issue','Affected orders','Pending','Details'])+'</div>'+details+'</section>';
 }
 function ohDailyTable(sheet,region,date,live){
   const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
-  let clear=0,issues=0,affected=0,pending=0,legacy=0;
+  let clear=0,issues=0,affected=0,pending=0;
   const entries=[];
   (sheet.rows||[]).forEach((row,i)=>{
     if(!ohEligible(sheet,i,row))return;
     const {daily:saved,result:label}=ohResult(sheet,row,i,date,cols,ohRounds(region,date)[0]);
-    const old=label==='Previously checked';
+
     const previous=!saved&&ohPrevious(sheet,i,date);
     const editable=aoIsRowOwner(row);
     if(saved?.value){issues++;affected+=saved.value;}
     else if(saved)clear++;
-    else if(old)legacy++;
+
     else pending++;
     const store=ohStoreFields(row).join(' · ');
     const hide=(ohMine&&!editable)||!store.toLowerCase().includes(ohSearch.trim().toLowerCase());
@@ -2453,7 +2498,7 @@ function ohDailyTable(sheet,region,date,live){
       <td class="oh-upd">${escHtml(saved?.stamp||'—')}</td>
       ${live?'<td class="oh-act">'+(editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit</button>':'')+'</td>':''}</tr>`;
   }).join('')||`<tr><td colspan="${colCount}" class="empty-state" style="padding:32px;text-align:center;color:var(--text4)">No active brands in this sheet.</td></tr>`;
-  const complete=clear+issues+legacy,totalChecks=complete+pending;
+  const complete=clear+issues,totalChecks=complete+pending;
   const chip=(tone,text)=>`<span class="oh-chip oh-${tone}">${text}</span>`;
   return `<section id="ohDaily" class="oh-daily" data-region="${escHtml(region)}" data-date="${date}">
     <div class="oh-summary">
@@ -2463,7 +2508,6 @@ function ohDailyTable(sheet,region,date,live){
       ${chip('red',issues+' With Issue')}
       ${chip('red',affected+' affected orders')}
       ${chip('yellow',pending+' Pending')}
-      ${legacy?chip('blue',legacy+' previously checked'):''}
     </div>
     <div class="oh-toolbar">
       <input type="search" placeholder="Brand, platform, CDM or lead" value="${escHtml(ohSearch)}" oninput="ohSearch=this.value;ohFilterRows()">
@@ -3256,7 +3300,7 @@ function buildOrderHealthDashboardRow(progress,date){
   const chip=(tone,text)=>'<span class="oh-chip oh-'+tone+'">'+text+'</span>';
   const counts=date>=OH_SIMPLE_START
     ?'<div class="oh-counts">'+chip('green',progress.clear+' No Issue')+chip('red',progress.issues+' With Issue')+chip('red',progress.affected+' affected orders')
-      +((done-progress.clear-progress.issues)>0?chip('blue',(done-progress.clear-progress.issues)+' previously checked'):'')+chip('yellow',(total-done)+' Pending')+'</div>':'';
+      +chip('yellow',(total-done)+' Pending')+'</div>':'';
   return `<tr class="${status==='Done'?'status-done':status==='Ongoing'?'status-ongoing':'status-pending'}">
     <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Order Status</span></div>
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button><button type="button" class="oh-open" onclick="ohToggleDash()" aria-expanded="${ohDashOpen}">${ohDashOpen?'Hide details':'Details'}</button></div>
@@ -9947,10 +9991,7 @@ function buildTrackerContent(key){
     const deadlineHtml=ohMode==='today'&&deadline
       ?'<p style="padding:0 14px;font-size:12px"><strong>Daily deadline</strong> '+deadline+'</p>':'';
     if(ohMode==='today')return ohModeTabs()+tabsHtml+deadlineHtml+ohDailyTable(sh,_activeTrackerSheet,today,true);
-    if(ohMode==='history'){
-      const day=ohAnchor>=OH_SIMPLE_START&&ohAnchor<=today?ohAnchor:today;
-      return ohModeTabs()+tabsHtml+'<label style="padding:14px">Check date <input type="date" min="'+OH_SIMPLE_START+'" max="'+today+'" value="'+day+'" onchange="ohSetView({anchor:this.value})"></label>'+ohDailyTable(sh,_activeTrackerSheet,day,false);
-    }
+    if(ohMode==='history')return ohModeTabs()+tabsHtml+ohReviewDays(sh,_activeTrackerSheet,today);
     return ohModeTabs()+tabsHtml+ohTabs(_activeTrackerSheet,view)+buildAOTable(key,_activeTrackerSheet,sh);
   }
   return complianceNav+tabsHtml+weekNavHtml+frBrowseNavHtml+frWeekBannerHtml+(t.category==='Finance'?(isExitedTab?buildExitedTable(key,_activeTrackerSheet,sh):buildFRTable(key,_activeTrackerSheet,sh)):(isAOExitedTab?buildAOExitedTable(key):buildAOTable(key,_activeTrackerSheet,sh)));
