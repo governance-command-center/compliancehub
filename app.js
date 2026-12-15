@@ -2398,10 +2398,10 @@ function ohDailyTable(sheet,region,date,live){
     return `<tr data-mine="${editable}" data-index="${i}" data-store="${escHtml(JSON.stringify(ohStoreFields(row)))}" ${hide?'hidden':''}>
       <td><b>${escHtml(row[0])} · ${escHtml(row[1]||'')}</b><br><small>${escHtml(ohStoreFields(row).slice(2).join(' · '))}</small></td>
       <td style="color:${saved?.value?'var(--red)':saved?'var(--green)':'inherit'}">${live&&editable?'<select aria-label="Order status" onchange="ohEditDaily(this,this.value)">'+options+'</select>':label}</td>
-      <td>${saved?.value||'—'}</td><td>${escHtml(saved?.remarks||'')}
+      <td>${saved?.value||'-'}</td><td>${escHtml(saved?.remarks||(previous?'':'-'))}
       ${previous?'<div style="color:var(--red)">Open from '+escHtml(previous.date)+' · '+previous.value+' orders · '+escHtml(previous.remarks)+'</div>':''}
-      ${live&&editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit remarks / count</button>':''}</td>
-      <td>${escHtml(saved?.stamp||'—')}</td></tr>`;
+      </td><td>${escHtml(saved?.stamp||'—')}</td>
+      ${live?'<td>'+(editable&&saved?'<button class="btn sm" onclick="ohEditDaily(this)">Edit</button>':'')+'</td>':''}</tr>`;
   }).join('');
   return `<section id="ohDaily" data-region="${escHtml(region)}" data-date="${date}" style="padding:14px;font-size:12px">
     <style>#ohDaily td,#ohDaily th{padding:10px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
@@ -2413,17 +2413,46 @@ function ohDailyTable(sheet,region,date,live){
     <input type="search" placeholder="Brand, platform, CDM or lead" style="width:230px" value="${escHtml(ohSearch)}" oninput="ohSearch=this.value;ohFilterRows()">
     <label><input type="checkbox" ${ohMine?'checked':''} onchange="ohMine=this.checked;ohFilterRows()"> My assignments</label>
     <div style="overflow:auto;max-height:58vh;margin-top:10px"><table style="width:100%;min-width:690px;border-collapse:collapse;font-size:12px">
-    <thead style="position:sticky;top:0;background:var(--surface)"><tr><th>Brand · Platform<br>CDM · Lead</th><th>Order status</th><th>Affected</th><th style="width:32%">Remarks</th><th>Updated</th></tr></thead>
+    <thead style="position:sticky;top:0;background:var(--surface)"><tr><th>Brand · Platform<br>CDM · Lead</th><th>Order status</th><th>Affected</th><th style="width:32%">Remarks</th><th>Updated</th>${live?'<th>Action</th>':''}</tr></thead>
     <tbody>${rows}</tbody></table></div></section>`;
 }
-function ohEditDaily(el,status){
+async function ohEditDaily(el,status){
   const tr=el.closest('tr'),i=Number(tr.dataset.index);
   const {region,date}=el.closest('section').dataset;
   const sheet=ohTracker()?.sheets[region];
-  if(el.tagName==='SELECT')el.selectedIndex=0;
+  if(el.tagName==='SELECT'&&status!=='No Issue')el.selectedIndex=0;
   if(!sheet||!aoIsRowOwner(sheet.rows[i]))return;
   const saved=ohDaily(sheet,i,date),previous=ohPrevious(sheet,i,date);
   const issue=(status||saved?.status)==='With Issue';
+  async function persist(value,remarks){
+    const current=ohTracker()?.sheets[region],row=current?.rows?.[i];
+    if(!row||date!==ohToday(region)||!aoIsRowOwner(row)||!aoRowIsActive(current,i)||JSON.stringify(ohStoreFields(row))!==tr.dataset.store||JSON.stringify(ohDaily(current,i,date))!==JSON.stringify(saved)){
+      return 'Row changed. Reload before saving.';
+    }
+    const key='daily-'+date,entry={status:issue?'With Issue':'No Issue',value,remarks,stamp:ltStamp(),by:CU.username||CU.name||''};
+    try{
+      await fbUpd('trackers/'+OH_KEY+'/sheets/'+region,{['ohCounts/'+i+'/'+key]:entry});
+    }catch(e){return 'Save failed. Please retry.';}
+    ((current.ohCounts||={})[i]||={})[key]=entry;
+  }
+  if(status==='No Issue'){
+    el.disabled=true;
+    const scroller=el.closest('#ohDaily table')?.parentElement;
+    const top=scroller?.scrollTop;
+    const failure=await persist(0,'');
+    if(failure){
+      el.selectedIndex=0;
+      el.disabled=false;
+      toast(failure);
+      return;
+    }
+    if(_activeTracker===OH_KEY&&_activeTrackerSheet===region&&ohMode==='today'){
+      renderLiveTrackers();
+      const next=document.querySelector('#ohDaily table')?.parentElement;
+      if(next&&top!=null)next.scrollTop=top;
+    }
+    return;
+  }
   const dialog=document.createElement('dialog');
   dialog.style.cssText='width:min(420px,90vw);margin:auto;border:1px solid var(--border);border-radius:14px;padding:22px;color:var(--text);background:var(--surface)';
   dialog.innerHTML=`<form><h3>${issue?'With Issue':'No Issue'}</h3><p style="margin:12px 0">${escHtml(ohStoreFields(sheet.rows[i]).slice(0,2).join(' · '))}</p>
@@ -2439,17 +2468,10 @@ function ohEditDaily(el,status){
     event.preventDefault();
     const value=issue?Number(form.elements.qty.value):0,remarks=form.elements.notes.value.trim();
     if(issue&&(!Number.isSafeInteger(value)||value<1||!remarks)){error.textContent='Enter a positive whole number and remarks.';return;}
-    const current=ohTracker()?.sheets[region],row=current?.rows?.[i];
-    if(!row||date!==ohToday(region)||!aoIsRowOwner(row)||!aoRowIsActive(current,i)||JSON.stringify(ohStoreFields(row))!==tr.dataset.store||JSON.stringify(ohDaily(current,i,date))!==JSON.stringify(saved)){
-      error.textContent='This row changed. Close and reload before saving.';return;
-    }
-    const key='daily-'+date,entry={status:issue?'With Issue':'No Issue',value,remarks,stamp:ltStamp(),by:CU.username||CU.name||''};
     const submit=form.querySelector('[type=submit]');
     submit.disabled=true;
-    try{
-      await fbUpd('trackers/'+OH_KEY+'/sheets/'+region,{['ohCounts/'+i+'/'+key]:entry});
-    }catch(e){submit.disabled=false;error.textContent='Save failed. Please retry.';return;}
-    ((current.ohCounts||={})[i]||={})[key]=entry;
+    const failure=await persist(value,remarks);
+    if(failure){submit.disabled=false;error.textContent=failure;return;}
     dialog.close();
     renderLiveTrackers();
     toast('Order check saved.');
@@ -9622,12 +9644,12 @@ function ltSelectOrderHealth(){
     toast('Order Status Monitoring has not been set up yet.');return;
   }
   _activeTracker=OH_KEY;
-  _activeTrackerSheet=(t.tabOrder&&t.tabOrder[0])||Object.keys(t.sheets||{})[0]||null;
+  _activeTrackerSheet=t.sheets?.MY?'MY':(t.tabOrder&&t.tabOrder[0])||Object.keys(t.sheets||{})[0]||null;
   if(_curPage==='live-trackers')renderLiveTrackers();
   else showPage('live-trackers');
 }
 
-function ltSelect(key){if(key===OH_KEY)ohMode='today';_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
+function ltSelect(key){if(key===OH_KEY)ohMode='today';_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=key===OH_KEY&&t?.sheets?.MY?'MY':t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
 
 const trackerComplianceViews=new Map();
 
@@ -9734,7 +9756,7 @@ function buildTrackerContent(key){
   if(!names.length)return'<div class="empty-state" style="padding:40px">No sheets in this tracker.</div>';
   // "Exited" is a valid tab for Finance/AO trackers even when its backing sheet does not exist yet.
   const _exitedVirtual=(t.category==='Finance'||t.category==='AO Tracker')&&_activeTrackerSheet==='Exited';
-  if(!_activeTrackerSheet||(!sheets[_activeTrackerSheet]&&!_exitedVirtual))_activeTrackerSheet=names[0];
+  if(!_activeTrackerSheet||(!sheets[_activeTrackerSheet]&&!_exitedVirtual))_activeTrackerSheet=t.ohLinked&&sheets.MY?'MY':names[0];
   const sh=sheets[_activeTrackerSheet];
   const isFin=t.category==='Finance';
   const isAdm=CU.isAdmin;
