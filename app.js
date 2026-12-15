@@ -2377,17 +2377,37 @@ function ohFilterRows(){
 function ohStoreFields(row){
   return [row[0],row[1],row[2],row[3]];
 }
+function ohEligible(sheet,i,row){
+  return !!String(row?.[0]??'').trim()&&![row[0],row[3]].some(v=>String(v).trim().toUpperCase()==='TOTAL')&&
+    aoRowIsActive(sheet,i)&&ohTracksPlatform(ohPlatform(row));
+}
+// Honor completed queue checks on rollout day without inferring an issue status.
+function ohResult(sheet,row,i,date,cols,round){
+  const daily=date>=OH_SIMPLE_START?ohDaily(sheet,i,date):null;
+  if(daily)return {daily,result:daily.status,complete:true,missing:[]};
+  if(date<=OH_SIMPLE_START){
+    const fields=ohStatuses(ohPlatform(row),date);
+    const missing=fields.filter(([id])=>ohHistoryValue(sheet,row,i,id,date,cols,round)===null);
+    if(!missing.length)return {result:'Previously checked',complete:true,missing};
+    if(date<OH_SIMPLE_START&&missing.length<fields.length)return {result:'Incomplete',complete:false,missing};
+    if(date<OH_SIMPLE_START)return {result:'Pending',complete:false,missing};
+  }
+  return {result:'Pending',complete:false,missing:[['daily','Daily check']]};
+}
+function ohBreakdown(checks){
+  const count=label=>checks.filter(c=>c.result===label).length;
+  return {'No Issue':count('No Issue'),'With Issue':count('With Issue'),'Affected orders':checks.reduce((n,c)=>n+(c.daily?.value||0),0),'Previously checked':count('Previously checked'),'Pending':count('Pending')};
+}
 function ohDailyTable(sheet,region,date,live){
   const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
   let clear=0,issues=0,affected=0,pending=0,legacy=0;
   const rows=(sheet.rows||[]).map((row,i)=>{
-    const platform=ohPlatform(row);
-    if(!row?.[0]||[row[0],row[3]].some(v=>String(v).trim().toUpperCase()==='TOTAL')||!ohTracksPlatform(platform)||!aoRowIsActive(sheet,i))return '';
-    const saved=ohDaily(sheet,i,date);
-    const old=!saved&&ohStatuses(platform,date).every(([id])=>ohHistoryValue(sheet,row,i,id,date,cols,ohRounds(region,date)[0])!==null);
+    if(!ohEligible(sheet,i,row))return '';
+    const {daily:saved,result:label}=ohResult(sheet,row,i,date,cols,ohRounds(region,date)[0]);
+    const old=label==='Previously checked';
     const previous=!saved&&ohPrevious(sheet,i,date);
     const editable=aoIsRowOwner(row);
-    const label=saved?.status||(old?'Previously checked':'Pending');
+
     if(saved?.value){issues++;affected+=saved.value;}
     else if(saved)clear++;
     else if(old)legacy++;
@@ -2406,7 +2426,7 @@ function ohDailyTable(sheet,region,date,live){
   return `<section id="ohDaily" data-region="${escHtml(region)}" data-date="${date}" style="padding:14px;font-size:12px">
     <style>#ohDaily td,#ohDaily th{padding:10px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
     #ohDaily select,#ohDaily input[type=search]{padding:7px;border:1px solid var(--border);border-radius:6px;color:inherit;background:var(--surface)}</style>
-    <b>${date} &nbsp; · &nbsp; ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' previously checked':''}</b>
+    <b>${date} · ${clear+issues+legacy}/${clear+issues+legacy+pending} complete · ${clear} No Issue · ${issues} With Issue · ${affected} affected orders · ${pending} Pending ${legacy?' · '+legacy+' previously checked':''}</b>
     ${live?`<details style="margin:12px 0"><summary style="cursor:pointer">What to check in Seller Center</summary>
     ${Object.keys(OH_STATUSES).map(p=>'<p><b>'+p.toUpperCase()+'</b> · '+ohStatuses(p,date).map(ohStatusLabel).join(', ')+'</p>').join('')}
     Report risks, delays and breaches. Count each affected order once. Select No Issue when all previous issues are resolved.</details>`:''}
@@ -2593,21 +2613,14 @@ function ohCollectMemberChecks(tracker,date,asOf,members){
     const cols=aoFindDateCols(sheet.row0||[],date,sheet.row1||[],true);
     (sheet.rows||[]).forEach((row,index)=>{
       const store=String(row?.[0]||'').trim();
-      const platform=ohPlatform(row);
-      if(!store||store.toUpperCase()==='TOTAL'||String(row[3]||'').toUpperCase()==='TOTAL'||
-        !aoRowIsActive(sheet,index)||!ohTracksPlatform(platform))return;
+      if(!ohEligible(sheet,index,row))return;
       const member=String(row[2]||'').trim()||'Unassigned CDM';
       if(!members.has(member))members.set(member,[]);
       for(const round of ohRounds(region,date)){
-        const statuses=ohStatuses(platform,date);
-        let missing=statuses.filter(([id])=>ohHistoryValue(sheet,row,index,id,date,cols,round)===null);
-        if(date>=OH_SIMPLE_START){
-          if(ohDaily(sheet,index,date))missing=[];
-          else if(missing.length===statuses.length)missing=[['daily','Daily check']];
-        }
-        const state=missing.length===0?'Complete':asOf<ohComplianceDeadline(region,date,round)?'Not yet due':
-          (missing[0]?.[0]==='daily'||missing.length===statuses.length)?'No inputs':'Incomplete';
-        members.get(member).push({date,store,region,platform:row[1],lead:row[3],round,state,missing});
+        const check=ohResult(sheet,row,index,date,cols,round);
+        const state=check.complete?'Complete':asOf<ohComplianceDeadline(region,date,round)?'Not yet due':
+          check.result==='Incomplete'?'Incomplete':'No inputs';
+        members.get(member).push({date,store,region,platform:row[1],lead:row[3],round,state,...check});
       }
     });
   }
@@ -2621,18 +2634,9 @@ function summarizeMemberChecks(members){
   }).sort((a,b)=>b.followUp-a.followUp||a.member.localeCompare(b.member));
 }
 
-function ohDefaultComplianceDate(asOf,today,tracker){
-  const regions=OH_REGIONS.filter(region=>tracker.sheets?.[region]);
-  let day=new Date(today+'T12:00:00');
-  if(regions.some(region=>ohRounds(region,today).some(round=>asOf<ohComplianceDeadline(region,today,round)))){
-    day.setDate(day.getDate()-1);
-  }
-  return ds(day);
-}
-
 function ohComplianceReport(tracker){
   const today=ohToday('SG'), asOf=now().getTime();
-  const end=ohComplianceFilters.end||ohDefaultComplianceDate(asOf,today,tracker);
+  const end=ohComplianceFilters.end||today;
   const start=ohComplianceFilters.start||end;
   const members=ohMemberCompliance(tracker,start,end,asOf);
   const cdm=members.some(row=>row.member===ohComplianceFilters.cdm)?ohComplianceFilters.cdm:'';
@@ -2645,7 +2649,7 @@ function ohSetComplianceDate(field,value){
   if(!tracker?.ohLinked)return;
   const today=ohToday('SG');
   if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||value>today){renderLiveTrackers();return;}
-  const end=ohComplianceFilters.end||ohDefaultComplianceDate(now().getTime(),today,tracker);
+  const end=ohComplianceFilters.end||today;
   const start=ohComplianceFilters.start||end;
   ohComplianceFilters.start=field==='start'?value:(value<start?value:start);
   ohComplianceFilters.end=field==='end'?value:(value>end?value:end);
@@ -2678,12 +2682,14 @@ function ohComplianceView(tracker){
     '<option value="'+escHtml(name)+'"'+(name===cdm?' selected':'')+'>'+escHtml(name)+'</option>').join('');
   const hasRows=selected.some(row=>!followUpOnly||row.followUp);
   return `<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <button class="btn sm" onclick="ohComplianceFilters.start=ohComplianceFilters.end='';renderLiveTrackers()">Today</button>
     <label>From <input class="finput" type="date" value="${start}" max="${today}" onchange="ohSetComplianceDate('start',this.value)"></label>
     <label>To <input class="finput" type="date" value="${end}" max="${today}" onchange="ohSetComplianceDate('end',this.value)"></label>
     <label>CDM <select class="finput" onchange="ohSetComplianceFilter('cdm',this.value)"><option value="">All CDMs</option>${cdmOptions}</select></label>
     <label><input type="checkbox" onchange="ohSetComplianceFilter('followUpOnly',this.checked)"${followUpOnly?' checked':''}> Needs follow-up only</label>
     <button class="btn btn-sm btn-outline" onclick="ohExportCompliance()"${hasRows?'':' disabled'}>Export compliance Excel</button>
     </div><p style="margin:10px 0;color:var(--text3)">Based on current active stores and CDM assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>
+    <p style="margin:10px 0">${Object.entries(ohBreakdown(selected.filter(r=>!followUpOnly||r.followUp).flatMap(r=>r.checks))).map(([label,n])=>n+' '+label).join(' · ')}</p>
     ${renderMemberChecks(selected,end,followUpOnly,'CDM',start===end?'this date':'this date range')}
     ${start===end||!hasRows?'':`<h3 style="margin:16px 0 8px;font-size:14px">Daily breakdown</h3>
       ${renderMemberChecks(ohDailyCompliance(selected),end,followUpOnly,'CDM','this date range',true)}`}</div>`;
@@ -2698,12 +2704,12 @@ function ohExportCompliance(){
   if(!members.length)return;
   const summary=members.map(row=>({
     From:start,To:end,CDM:row.member,'Required checks':row.checks.length,
-    Complete:row.complete,Incomplete:row.incomplete,'No inputs':row.blank,
+    Complete:row.complete,...ohBreakdown(row.checks),Incomplete:row.incomplete,'No inputs':row.blank,
     'Not yet due':row.upcoming,'Needs follow-up':row.followUp
   }));
   const daily=ohDailyCompliance(members).filter(row=>!followUpOnly||row.followUp).map(row=>({
     Date:row.date,CDM:row.member,'Required checks':row.checks.length,
-    Complete:row.complete,Incomplete:row.incomplete,'No inputs':row.blank,
+    Complete:row.complete,...ohBreakdown(row.checks),Incomplete:row.incomplete,'No inputs':row.blank,
     'Not yet due':row.upcoming,'Needs follow-up':row.followUp
   }));
   const details=members.flatMap(row=>row.checks
@@ -2711,7 +2717,7 @@ function ohExportCompliance(){
     .map(check=>({
       Date:check.date,CDM:row.member,'Team Lead':check.lead||'',Region:check.region,
       Platform:check.platform,Store:check.store,Check:ohRoundLabel(check.round),
-      Status:check.state,'Missing inputs':check.missing.map(ohStatusLabel).join(', ')
+      Status:check.state,'Order status':check.result,'Affected orders':check.daily?.value||'-',Remarks:check.daily?.remarks||'-',Updated:check.daily?.stamp||'','Missing inputs':check.missing.map(ohStatusLabel).join(', ')
     })));
   const book=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(summary),'CDM summary');
@@ -2731,6 +2737,7 @@ function renderMemberChecks(members,date,followUpOnly,ownerLabel='Member',period
     const details=row.checks.filter(check=>!check.date||!followUpOnly||ohCheckNeedsFollowUp(check)).map(check=>'<li style="margin:6px 0">'+
       escHtml([showDate?'':check.date,check.store,check.region,check.platform,check.lead?'Lead: '+check.lead:'',
         check.cycle||(check.round!==undefined&&ohRounds(check.region,check.date||date).length>1?ohRoundLabel(check.round):''),check.state].filter(Boolean).join(' · '))+
+      (check.result?'<div>'+escHtml([check.result,check.daily?.value?check.daily.value+' affected orders':'',check.daily?.remarks,check.daily?.stamp].filter(Boolean).join(' · '))+'</div>':'')+
       (check.missing.length?'<div style="color:var(--text3)">Missing: '+escHtml(check.missing.map(ohStatusLabel).join(', '))+'</div>':'')+
       '</li>').join('');
     const labels=showDate?[fmtD(new Date(row.date+'T12:00:00')),escHtml(row.member)]:[row.member];
@@ -3097,7 +3104,6 @@ async function ohImportExcel(button){
 function ohDashboard(date){
   const t=ohTracker();
   if(!t||!date)return null;
-  const filled=function(v){return v!==null&&v!==undefined&&String(v).trim()!==''&&String(v).trim().toUpperCase()!=='OFF';};
   let total=0,done=0;
   let issues=0,clear=0,affected=0;
   const regions=[],ownerNames=new Set();
@@ -3109,10 +3115,9 @@ function ohDashboard(date){
     const platforms=new Map();
     const rounds=ohRounds(key,date);
     rows.forEach(function(row,ri){
-      if(!row||row[0]==null||!String(row[0]).trim()||String(row[0]).toUpperCase()==='TOTAL')return;
-      if(!aoRowIsActive(sh,ri)||!ohTracksPlatform(ohPlatform(row)))return;
+      if(!ohEligible(sh,ri,row))return;
       const platform=ohPlatform(row);
-      const statuses=ohStatuses(platform,date);
+
       if(!platforms.has(platform)){
         platforms.set(platform,{
           name:platform==='tiktok'?'TikTok':String(row[1]||'').trim()||'Unassigned',
@@ -3120,11 +3125,10 @@ function ohDashboard(date){
         });
       }
       const platformProgress=platforms.get(platform);
-      const daily=ohDaily(sh,ri,date);
+      const checks=rounds.map(round=>ohResult(sh,row,ri,date,cols,round));
+      const daily=checks[0].daily;
       if(daily?.value){issues++;affected+=daily.value;}else if(daily)clear++;
-      const completedRounds=rounds.filter(round=>daily||statuses.every(([id])=>
-        filled(ohReadCount(sh,row,ri,id,date,cols,round))
-      ));
+      const completedRounds=rounds.filter((round,index)=>checks[index].complete);
       rounds.forEach((round,index)=>{if(completedRounds.includes(round))platformProgress.roundDone[index]++;});
       const complete=completedRounds.length===rounds.length;
       n++;
@@ -3221,7 +3225,7 @@ function buildOrderHealthDashboardRow(progress,date){
     <td style="width:32%"><div style="font-weight:600">Order Status Monitoring <span style="font-size:10px;background:var(--orange-light);color:var(--orange);padding:1px 6px;border-radius:20px;font-weight:700">📋 Marketplace order statuses</span></div>
       <div class="oh-meta"><span class="freq-chip fc-daily">daily</span><button type="button" class="oh-open" onclick="ltSelectOrderHealth()">Open tracker</button><button type="button" class="oh-open" onclick="ohToggleDash()" aria-expanded="${ohDashOpen}">${ohDashOpen?'Hide details':'Details'}</button></div>
       ${bar}
-      ${date>=OH_SIMPLE_START?'<small>'+progress.clear+' No Issue · '+progress.issues+' With Issue · '+progress.affected+' affected orders · '+(total-done)+' Pending</small>':''}
+      ${date>=OH_SIMPLE_START?'<small>'+progress.clear+' No Issue · '+progress.issues+' With Issue · '+progress.affected+' affected orders · '+(done-progress.clear-progress.issues)+' previously checked · '+(total-done)+' Pending</small>':''}
       <div class="oh-pills">${pills}</div>
       ${detail}</td>
     <td style="width:13%;text-align:center">${taskDateChip({},date)}</td>
