@@ -921,7 +921,13 @@ function closeModal(id){
 }
 function showMsg(id,msg){const e=document.getElementById(id);if(e){e.textContent=msg;e.style.display='block';}}
 function hideMsg(id){const e=document.getElementById(id);if(e)e.style.display='none';}
-function saveSession(){if(CU)localStorage.setItem(SESSION_KEY,JSON.stringify(CU));}
+function hodAdmin(member){
+  return member?.role==='HOD'&&member.approved===true&&member.active!==false&&!memberNeedsPasswordChange(member);
+}
+function memberSession(member){
+  return {username:member.username,name:member.name,isAdmin:hodAdmin(member),role:member.role,ltAccess:!!member.ltAccess,mustChangePassword:memberNeedsPasswordChange(member)};
+}
+function saveSession(){if(CU?.isAdmin){clearSession();return;}if(CU)localStorage.setItem(SESSION_KEY,JSON.stringify(CU));}
 function clearSession(){localStorage.removeItem(SESSION_KEY);}
 function loadSession(){try{return JSON.parse(localStorage.getItem(SESSION_KEY)||'null');}catch{return null;}}
 
@@ -1049,8 +1055,8 @@ function initApp(){
     mems=mems||{};
     const match=Object.values(mems).find(function(m){return m.username===session.username&&m.approved;});
     if(CU)return;
-    if(!match||memberNeedsPasswordChange(match)){clearSession();return;}
-    CU=Object.assign({},session,{role:match.role,ltAccess:!!match.ltAccess});saveSession();startApp();
+    if(!match||match.role==='HOD'||memberNeedsPasswordChange(match)){clearSession();return;}
+    CU=memberSession(match);saveSession();startApp();
   }).catch(function(e){console.warn('Session restore failed:',e.message);});
   fbGet('tasks').then(function(existing){
     if(!existing){const obj={};DEFAULT_TASKS.forEach(function(t){obj[t.id]=t;});fbSet('tasks',obj);fbSet('taskNextId',10);}
@@ -1078,7 +1084,7 @@ function memberNeedsPasswordChange(member){
 }
 
 function openOwnPassword(){
-  if(!CU||CU.isAdmin)return;
+  if(!CU||CU.systemAdmin)return;
   const required=CU.mustChangePassword;
   document.getElementById('mt-title').textContent=required?'Change Temporary Password':'Change Password';
   document.getElementById('mt-body').innerHTML=`
@@ -1095,7 +1101,7 @@ function openOwnPassword(){
 }
 
 async function saveOwnPassword(form){
-  if(!CU||CU.isAdmin)return;
+  if(!CU||CU.systemAdmin)return;
   const user=CU,submit=form.querySelector('[type=submit]'),error=form.querySelector('[role=alert]');
   const showError=message=>{error.textContent=message;error.hidden=false;};
   const current=form.querySelector('#own-current').value;
@@ -1126,7 +1132,11 @@ async function saveOwnPassword(form){
       const required=user.mustChangePassword;
       user.mustChangePassword=false;
       form.reset();closeModal('modal-task');
-      if(required){saveSession();startApp();}
+      if(required){
+        const updated=result.snapshot.val();
+        if(updated.role==='HOD'&&updated.active===false){doLogout();return;}
+        CU=memberSession(updated);saveSession();startApp();
+      }
       toast('Password changed. Use your new password next time you sign in.');
     }
   }catch(e){showError('Could not change your password. Please try again.');}
@@ -1156,7 +1166,7 @@ async function doLogin(){
         showMsg('login-err','This account does not have admin access.');
         return;
       }
-      CU={username:'admin',name:ADMIN_NAME,isAdmin:true};
+      CU={username:'admin',name:ADMIN_NAME,isAdmin:true,systemAdmin:true};
       clearSession();
       startApp();
     }catch(e){
@@ -1179,7 +1189,8 @@ async function doLogin(){
     const match=Object.values(mems).find(m=>m?.username===u&&m.approved);
     if(match&&await memberPasswordMatches(p,match.password)){
       if(CU)return;
-      CU={username:match.username,name:match.name,isAdmin:false,role:match.role,ltAccess:!!match.ltAccess,mustChangePassword:memberNeedsPasswordChange(match)};
+      if(match.role==='HOD'&&match.active===false){showMsg('login-err','This account is inactive.');return;}
+      CU=memberSession(match);
       document.getElementById('login-pass').value='';
       if(CU.mustChangePassword){clearSession();openOwnPassword();return;}
       saveSession();startApp();return;
@@ -1187,30 +1198,33 @@ async function doLogin(){
   }catch(e){showMsg('login-err','Could not connect to member sign-in. Please try again.');return;}
   showMsg('login-err','Incorrect username or password.');
 }
-function doLogout(){closeLeavePilot();lvDashboardListener?.();lvDashboardListener=null;lvDashboardHandover=null;lvCoverageCompletion={};if(CU?.isAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
+function doLogout(){closeLeavePilot();lvDashboardListener?.();lvDashboardListener=null;lvDashboardHandover=null;lvCoverageCompletion={};if(CU?.systemAdmin&&firebase.auth)firebase.auth().signOut().catch(()=>{});stopListeners();clearSession();CU=null;closeModal('modal-task');document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';['login-user','login-pass'].forEach(id=>document.getElementById(id).value='');viewDate=new Date();}
 
 function startApp(){
   if(!CU||CU.mustChangePassword)return;
-  if(CU.isAdmin)lvWatchDashboardCoverage();
+  if(CU.systemAdmin)lvWatchDashboardCoverage();
   document.getElementById('loading-screen').style.display='none';
   document.getElementById('auth-screen').style.display='none';
   document.getElementById('app').style.display='flex';
-  document.getElementById('own-password-button').hidden=CU.isAdmin;
+  document.getElementById('own-password-button').hidden=!!CU.systemAdmin;
   buildNav();
   if(window.lucide)lucide.createIcons();
-  document.getElementById('user-chip').innerHTML=`<span class="av${CU.isAdmin?' g':''}">${ini(CU.name)}</span>${CU.name}${CU.isAdmin?'&nbsp;<span class="admin-badge">Admin</span>':isTOD()?'&nbsp;<span class="tod-badge">TOD</span>':'&nbsp;<span class="role-badge">'+(CU.role||'Member')+'</span>'}`;
+  document.getElementById('user-chip').innerHTML=`<span class="av${CU.isAdmin?' g':''}">${ini(CU.name)}</span>${CU.name}${CU.isAdmin?'&nbsp;<span class="admin-badge">'+(CU.systemAdmin?'Admin':'HOD · Admin')+'</span>':isTOD()?'&nbsp;<span class="tod-badge">TOD</span>':'&nbsp;<span class="role-badge">'+(CU.role||'Member')+'</span>'}`;
   // Sidebar user info
   const sav=document.getElementById('sidebar-av');if(sav){sav.textContent=ini(CU.name);if(CU.isAdmin)sav.classList.add('g');}
   const sn=document.getElementById('sidebar-name');if(sn)sn.textContent=CU.name;
-  const sr=document.getElementById('sidebar-role');if(sr)sr.textContent=CU.isAdmin?'Admin':(CU.role||'Member');
+  const sr=document.getElementById('sidebar-role');if(sr)sr.textContent=CU.isAdmin?(CU.systemAdmin?'Admin':'HOD · Admin'):(CU.role||'Member');
   // Restore sidebar collapse state
   if(localStorage.getItem('gh_sb_collapsed')==='1'){const sb=document.getElementById('sidebar');if(sb)sb.classList.add('collapsed');}
   fbListen('tasks',v=>{D.tasks=v?Object.values(v).filter(Boolean):[];D._tLoaded=true;frRecordCompletions();buildNav();rerender();});
   fbListen('members',v=>{
     D.members=v?Object.values(v).filter(Boolean):[];D._mLoaded=true;
-    if(CU&&!CU.isAdmin){
+    if(CU&&!CU.systemAdmin){
       const me=D.members.find(m=>m.username===CU.username);
-      if(!me?.approved||memberNeedsPasswordChange(me)){
+      if(!me?.approved||memberNeedsPasswordChange(me)||CU.isAdmin!==hodAdmin(me)||(me.role==='HOD'&&me.active===false)){
+        const wasAdmin=CU.isAdmin;
+        CU.isAdmin=false;
+        if(wasAdmin){doLogout();location.reload();return;}
         doLogout();
         showMsg('login-err','Please sign in again with your current password.');
         return;
@@ -3394,7 +3408,7 @@ let lvPilotSession=null;
 let lvPilotGeneration=0;
 
 function lvCanOpenPilot(){
-  return !!CU&&(CU.isAdmin||String(CU.name||'').trim().toLowerCase()==='vhino santos');
+  return !!CU&&(CU.systemAdmin||String(CU.name||'').trim().toLowerCase()==='vhino santos');
 }
 
 function lvPilotTaskEntries(value){
@@ -3630,7 +3644,7 @@ function lvLoadFirestore(){
 }
 
 async function lvWatchDashboardCoverage(){
-  if(!CU?.isAdmin||firebase.auth().currentUser?.uid!==LV_PILOT_ADMIN_UID)return;
+  if(!CU?.isAdmin||firebase.auth?.()?.currentUser?.uid!==LV_PILOT_ADMIN_UID)return;
   const owner=CU;
   try{
     await lvLoadFirestore();
@@ -3702,7 +3716,7 @@ async function lvSetCoverageStatus(button,status){
   const index=Number(button.dataset.index);
   lvCloseCovMenu();
   if(!['Pending','Ongoing','Done'].includes(status))return;
-  if(!CU?.isAdmin||!row||firebase.auth().currentUser?.uid!==LV_PILOT_ADMIN_UID||
+  if(!CU?.isAdmin||!row||firebase.auth?.()?.currentUser?.uid!==LV_PILOT_ADMIN_UID||
     row.revision!==button.dataset.revision||
     !lvDashboardTasks(row,date).some(task=>task.index===index))return;
   const path=`leavePilotCompletion/${row.revision}/${date}/${index}`;
