@@ -90,7 +90,8 @@ function userOwnsAnyTrackerRow(t){
           var ex=String(row[execCol]||'').trim().toLowerCase();
           var tl=String(row[tlCol]||'').trim().toLowerCase();
           if((ex&&ex===nm)||(tl&&tl===nm))return true;
-          return aoIsBuddyOf(ex)||aoIsBuddyOf(tl);
+          const bc=frFixedColIdx(sheet,platform,'brand'),brand=row[bc]||row[bc-1];
+          return aoIsBuddyOf(ex,brand)||aoIsBuddyOf(tl,brand);
         });
       });
     }
@@ -378,18 +379,18 @@ function aoIsRowOwner(row){
   // this row (its CDM or Team Lead), they get the same edit access as that owner. The
   // pairing lives on the member record (member.buddy = the buddy's username), so it's
   // permanent and admin-auditable rather than derived from individual leave entries.
-  return aoIsBuddyOf(cdm)||aoIsBuddyOf(tl);
+  return aoIsBuddyOf(cdm,row[0])||aoIsBuddyOf(tl,row[0]);
 }
 // True if the current user is the standing buddy of the member whose display name is
 // `ownerNameLc` (already lowercased). Resolves owner name -> member record -> that
 // member's buddy username, then compares to the current user's username.
-function aoIsBuddyOf(ownerNameLc){
+function aoIsBuddyOf(ownerNameLc,brand){
   if(!ownerNameLc)return false;
   const me=(CU&&CU.username||'').trim().toLowerCase();
   if(!me)return false;
   const owner=(D.members||[]).find(function(m){return m&&m.name&&m.name.trim().toLowerCase()===ownerNameLc;});
-  if(!owner||!owner.buddy)return false;
-  return String(owner.buddy).trim().toLowerCase()===me;
+  if(!owner)return false;
+  return bbKey(bbResolve(owner,brand))===me;
 }
 // Admin-only: assign/reassign the CDM (colIdx=2) or Team Lead (colIdx=3) for a row,
 // picked from registered members so it always matches a real login name exactly.
@@ -525,7 +526,7 @@ async function aoReactivateRow(trackerKey,sheetKey,ri){
 // Mirrors aoIsRowOwner: a brand row "belongs" to whoever is named in its Exec/CDM or
 // Team Lead cell. Admin always has full access; everyone else gets view-only on rows
 // that aren't assigned to them.
-function frIsRowOwner(row,execCol,tlCol){
+function frIsRowOwner(row,execCol,tlCol,brand){
   if(CU&&CU.isAdmin)return true;
   if(!row)return false;
   const nm=(CU&&CU.name||'').trim().toLowerCase();
@@ -535,7 +536,7 @@ function frIsRowOwner(row,execCol,tlCol){
   if((ex&&ex===nm)||(tl&&tl===nm))return true;
   // Same standing-buddy grant as the AO tracker (see aoIsRowOwner): a member's assigned
   // buddy inherits the owner's edit access on Finance rows too.
-  return aoIsBuddyOf(ex)||aoIsBuddyOf(tl);
+  return aoIsBuddyOf(ex,brand)||aoIsBuddyOf(tl,brand);
 }
 // Admin-only: edit any fixed-column cell (Region, Platform, Account Status text fallback,
 // Synagie Merchant ID, Brand/Store Name) on a Finance Report row. Exec/CDM and Team Lead use
@@ -1318,7 +1319,7 @@ function startApp(){
   fbListen('todAttendance',v=>{D.todAttendance=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('todOvertime',v=>{D.todOvertime=v||{};if(_curPage==='tod')renderTOD();});
   fbListen('auditLog',v=>{D.auditLog=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='audit')renderAudit();if(_curPage==='my-tasks')renderMyTasks();if(_curPage==='incidents')renderIncidents();});
-  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();else if(_curPage==='dashboard'&&CU?.isAdmin)renderDashboard();});
+  fbListen('leaves',v=>{D.leaves=v?Object.entries(v).map(([k,e])=>({...e,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='leaves')renderLeaves();else if(_curPage==='dashboard'&&CU)renderDashboard();else if(_curPage==='my-tasks'&&CU)renderMyTasks();});
   fbListen('weeklyReports',v=>{D.weeklyReports=v?Object.entries(v).map(([k,r])=>({...r,_key:k})).sort((a,b)=>(b.ts||0)-(a.ts||0)):[];if(_curPage==='incidents')renderIncidents();if(_curPage==='reports')renderReports();if(_curPage==='my-tasks')renderMyTasks();});
   // Personal tasks — scoped to current user; admin sees all users' personal tasks
   if(!CU.isAdmin){
@@ -3361,6 +3362,7 @@ function buildDashboardLeaveSummary(){
   // Resolve each CDM's standing buddy from the member record; fall back to the
   // per-leave buddy field if no standing pairing is set.
   function buddyDisplay(e){
+    if(e.coveragePlan)return escHtml(e.buddy);
     const owner=(D.members||[]).find(m=>m&&m.name&&m.name.trim().toLowerCase()===String(e.cdm||'').trim().toLowerCase());
     if(owner&&owner.buddy){
       const b=(D.members||[]).find(m=>m&&m.username===owner.buddy);
@@ -3806,7 +3808,7 @@ function dashboardSidebar(coverage,overdueCount,extensionCount){
   if(!CU.isAdmin)return '';
   const month=LV_MONTHS[viewDate.getMonth()]+' '+viewDate.getFullYear();
   const leaves=(D.leaves||[]).filter(entry=>entry.month===month);
-  const awaitingBuddy=leaves.filter(entry=>!entry.buddy).length;
+  const awaitingBuddy=leaves.filter(entry=>!entry.buddy||Object.values(entry.coveragePlan||{}).some(r=>!r.user)).length;
   const openIncidents=(D.incidents||[]).filter(incident=>!incident._archived&&incWf(incident)!=='Closed').length;
   return `<aside class="dash-sidebar" aria-label="Dashboard summaries">
     <section class="panel">
@@ -3991,7 +3993,7 @@ function renderDashboard(){
       <div class="dash-main">
         ${dashboardOverview(metrics,date,coverage)}
         ${escBanner}${extHtml}
-        ${quarterReminderBanner}
+        ${quarterReminderBanner}${bbDashboard(date)}
         ${coverage?.pending?lvRenderDashboardCoverage(date,coverage):''}
         ${actionSec}
         ${buildDashboardOngoing(inProgress,date)}
@@ -4756,7 +4758,7 @@ function exportSelectedMembers(){
       'Role':m.role||'',
       'Region':m.region||'',
       'Reports To':m.reportsTo?getMN(m.reportsTo):'',
-      'Buddy':m.buddy?getMN(m.buddy):'',
+      'Buddy':bbLabel(bbPlan(m,m.buddy)),
       'Working Hours':m.workingHours||'',
       'Status':m.active===false?'Inactive':'Active'
     };
@@ -4805,7 +4807,7 @@ function exportMembers(){
       'Role': m.role || '',
       'Region': m.region || '',
       'Reports To': m.reportsTo ? getMN(m.reportsTo) : '',
-      'Buddy': m.buddy ? getMN(m.buddy) : '',
+      'Buddy':bbLabel(bbPlan(m,m.buddy)),
       'Working Hours': m.workingHours || '',
       'Status': m.active === false ? 'Inactive' : 'Active'
     };
@@ -4849,7 +4851,7 @@ function renderMembers(){
         <td><span class="role-badge" style="${roleBadgeStyle(m.role)}">${roleLabel(m.role)}</span></td>
         <td><span style="font-size:11px;font-weight:600;color:var(--blue)">${m.region||'—'}</span></td>
         <td style="font-size:12px;color:var(--text3)">${m.reportsTo?getMN(m.reportsTo):'—'}</td>
-        <td style="font-size:12px;color:var(--text3)">${m.buddy?getMN(m.buddy):'—'}</td>
+        <td style="font-size:12px;color:var(--text3)">${escHtml(bbLabel(bbPlan(m,m.buddy))||'—')}</td>
       </tr>`).join('');
     });
     // Lead-private groups — stored under leadGroups/<username>
@@ -4887,7 +4889,7 @@ function renderMembers(){
       <td><span class="role-badge" style="${roleBadgeStyle(m.role)}">${roleLabel(m.role)}</span></td>
       <td><span style="font-size:11px;font-weight:600;color:var(--blue)">${m.region||'—'}</span></td>
       <td style="font-size:12px;color:var(--text3)">${m.reportsTo?getMN(m.reportsTo):'—'}</td>
-      <td style="font-size:12px;color:var(--text3)">${m.buddy?getMN(m.buddy):'—'}</td>
+      <td style="font-size:12px;color:var(--text3)">${escHtml(bbLabel(bbPlan(m,m.buddy))||'—')}</td>
       <td>
         <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
           <div onclick="toggleMemberActive('${m.username}',${m.active!==false})" style="position:relative;width:34px;height:18px;border-radius:9px;background:${m.active!==false?'var(--green)':'#cbd5e1'};transition:background .2s;flex-shrink:0;cursor:pointer">
@@ -5013,7 +5015,8 @@ function editMember(username){
       <div><label class="flabel">Service <span style="font-weight:400;color:var(--text3);font-size:11px">(TOD billing label — admin only)</span></label><input class="finput nb" id="em-service" value="${escHtml(m.service||'')}" placeholder="e.g. Dulux Manual Processing Order Task"/></div>
       <div><label class="flabel">Rate (PHP/hr) <span style="font-weight:400;color:var(--text3);font-size:11px">(TOD billing — admin only, never shown to the member)</span></label><input class="finput nb" id="em-rate" type="number" min="0" step="0.01" value="${m.rate||''}" placeholder="e.g. 100"/></div>
     </div>
-    <div class="fg"><label class="flabel">Buddy <span style="font-weight:400;color:var(--text3);font-size:11px">(covers this member's trackers — can edit their brand rows)</span></label><select class="finput nb" id="em-buddy"><option value="">— None —</option>${buddyOpts}</select></div>
+    <div class="fg"><label class="flabel">Default buddy <span style="font-weight:400;color:var(--text3);font-size:11px">(can edit all unmatched brands)</span></label><select class="finput nb" id="em-buddy"><option value="">— None —</option>${buddyOpts}</select></div>
+    ${bbEditor(m)}
     <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;color:var(--text2)"><input type="checkbox" id="em-ltaccess" ${m.ltAccess?'checked':''} style="width:15px;height:15px;cursor:pointer"/>Grant Live Tracker access <span style="font-weight:400;color:var(--text3);font-size:11px">(only matters for TOD role — normally hidden from TOD members)</span></label></div>
     <div class="fg"><label class="flabel">New Password (optional)</label><input class="finput nb" id="em-pass" type="password" placeholder="Leave blank to keep"/></div>
     <div class="form-actions"><button class="btn primary" onclick="saveMemberEdit('${username}')">Save</button><button class="btn" onclick="closeModal('modal-task')">Cancel</button></div>`;
@@ -5026,6 +5029,7 @@ async function saveMemberEdit(username){
       const rateRaw=document.getElementById('em-rate')?.value;
       const breakMinsRaw=document.getElementById('em-breakmins')?.value;
       const upd={name:document.getElementById('em-name').value.trim(),role:document.getElementById('em-role').value,region:document.getElementById('em-region')?.value||'',reportsTo:document.getElementById('em-rt')?.value||'',buddy:document.getElementById('em-buddy')?.value||'',schedStart:document.getElementById('em-schedstart')?.value||'',schedEnd:document.getElementById('em-schedend')?.value||'',breakMins:breakMinsRaw?parseInt(breakMinsRaw,10):0,service:document.getElementById('em-service')?.value.trim()||'',rate:rateRaw?parseFloat(rateRaw):0,ltAccess:document.getElementById('em-ltaccess')?.checked||false};
+      const rules=bbRead(m);if(rules===false)return;upd.brandBuddies=rules;
       const np=document.getElementById('em-pass').value;if(np){upd.password=np;upd.mustChangePassword=true;}
       await fbUpd(`members/${k}`,upd);toast('Member updated');break;
     }
@@ -7609,6 +7613,7 @@ function renderMyTasks(){
     </div>
   </div>
   ${metricsHtml}
+  ${bbDashboard(date)}
   ${secs}
   ${!CU.isAdmin?renderPersonalTasksSection():''}`;
 }
@@ -12797,7 +12802,7 @@ function buildFRTable(trackerKey,sheetKey,sheet){
     // for the row's assigned Exec/CDM or Team Lead (or their buddy, or admin); everyone else is
     // read-only, same ownership model as the AO tracker. TOD members follow the exact same rule
     // now — they can edit rows they're assigned to, and are read-only everywhere else.
-    const rowOwner=frIsRowOwner(row,execCol,tlCol);
+    const rowOwner=frIsRowOwner(row,execCol,tlCol,row[brandCol]||row[brandCol-1]);
     dateColGroups.forEach(function(dc){
       const v=row[dc.ci];
       const vS=(v===null||v===undefined)?'':String(v);
@@ -13618,6 +13623,90 @@ function renderLeaves(){
   el.innerHTML=`<div class="page-header"><div class="page-title">Leave Tracker</div>${_lvTab==='records'?`<button class="btn success" onclick="lvExportCSV()">&#8595; Export CSV</button>`:_lvTab==='summary'?`<button class="btn success" onclick="lvExportSummaryCSV()">&#8595; Export CSV</button>`:''}</div>${tabBar}${content}`;
 }
 
+
+// Each explicit brand replaces the standing buddy, including an intentional gap.
+function bbKey(s){return String(s||'').trim().replace(/\s+/g,' ').toLowerCase();}
+function bbRows(m){return Object.values(m?.brandBuddies||{});}
+function bbUser(id){return D.members.find(m=>id&&m.username===id&&m.approved&&m.active!==false);}
+function bbOwner(name){return D.members.find(m=>m.name===name);}
+function bbResolve(m,brand){
+  const rule=bbRows(m).find(r=>bbKey(r.brand)===bbKey(brand));
+  return rule?rule.user:m.buddy;
+}
+function bbRow(m,r={}){
+  const opts=D.members.filter(x=>x.username!==m.username&&bbUser(x.username));
+  return '<div class="bb-row" style="display:flex;gap:6px;margin:6px 0">'+
+    '<input class="finput nb" style="min-width:0" aria-label="Brand" placeholder="Brand as in tracker" value="'+escHtml(r.brand||'')+'">'+
+    '<select class="finput nb" style="min-width:0" aria-label="Brand buddy"><option value="">Needs coverage</option>'+
+    opts.map(x=>'<option value="'+escHtml(x.username)+'"'+(x.username===r.user?' selected':'')+'>'+escHtml(x.name)+'</option>').join('')+
+    '</select><button type="button" class="btn sm" aria-label="Remove brand" onclick="this.parentElement.remove()">×</button></div>';
+}
+function bbEditor(m){
+  return '<div style="grid-column:1/-1"><strong>Brand buddies</strong> · Exact brand names override the default buddy. Select Needs coverage to leave a brand open.'+
+    '<div id="bb-list" data-owner="'+escHtml(m.username)+'">'+bbRows(m).map(r=>bbRow(m,r)).join('')+'</div>'+
+    '<button class="btn sm" type="button" onclick="bbAdd()">+ Add brand</button></div>';
+}
+function bbAdd(){
+  const list=document.getElementById('bb-list');
+  list.insertAdjacentHTML('beforeend',bbRow({username:list.dataset.owner}));
+}
+function bbRead(m){
+  const rows=[],seen=new Set();
+  for(const node of document.querySelectorAll('#bb-list .bb-row')){
+    const brand=node.querySelector('input').value.trim(),user=node.querySelector('select').value;
+    if(!brand||seen.has(bbKey(brand))||(user&&(!bbUser(user)||user===m.username))){
+      toast('Enter a unique brand and choose an active buddy or Needs coverage');return false;
+    }
+    rows.push({brand,user});seen.add(bbKey(brand));
+  }
+  return rows.length?rows:null;
+}
+function bbPlan(m,defaultId){
+  const rows=bbRows(m).map(r=>({brand:r.brand,user:bbUser(r.user)?.username||''}));
+  if(defaultId)rows.push({brand:rows.length?'Other brands':'All brands',user:defaultId});
+  return rows;
+}
+function bbLabel(rows){
+  return rows.map(r=>r.brand+' → '+(bbUser(r.user)?.name||'Needs coverage')).join(' · ');
+}
+function bbPreview(){
+  const m=bbOwner(document.getElementById('lv-f-cdm').value);
+  const sel=document.getElementById('lv-f-buddy');
+  sel.value=bbUser(m?.buddy)?.name||'';
+  sel.disabled=!!bbRows(m).length;
+  document.getElementById('bb-preview').innerHTML=sel.disabled?escHtml(bbLabel(bbPlan(m,m.buddy))):'';
+}
+async function bbRefresh(key){
+  const e=D.leaves.find(x=>x._key===key),m=bbOwner(e?.cdm);
+  if(!CU.isAdmin||!m)return;
+  const plan=bbPlan(m,m.buddy),buddy=bbLabel(plan);
+  if(!plan.length){toast('Assign a buddy in Members first');return;}
+  if(!confirm('Replace coverage with '+buddy+' and reset handover, briefing and calendar invite to Pending?'))return;
+  await fbUpd('leaves/'+key,{coveragePlan:plan,buddy,handover:'Pending',briefing:'Pending',cal:'Pending'});
+}
+function bbDashboard(date){
+  const out=[];
+  for(const e of D.leaves||[]){
+    const start=e.startDate||e.date,end=e.endDate||start;
+    if(!start||date>end)continue;
+    const owner=bbOwner(e.cdm);
+    const rows=e.coveragePlan?Object.values(e.coveragePlan):e.buddy?[{brand:'All brands',user:bbOwner(e.buddy)?.username}]:[];
+    const mine=[],gaps=[];
+    for(const r of rows){
+      const buddy=bbUser(r.user);
+      const day=date<start?start:date;
+      const away=buddy&&D.leaves.some(x=>x.cdm===buddy.name&&(x.startDate||x.date)<=day&&(x.endDate||x.startDate||x.date)>=day);
+      if(!buddy||away){
+        if(CU.isAdmin||owner?.reportsTo===CU.username||owner?.username===CU.username)gaps.push(r.brand+(away?' (buddy on leave)':''));
+      }else if(r.user===CU.username&&e.handover==='Done')mine.push(r.brand);
+    }
+    const heading=escHtml(e.cdm+' · '+start+(end!==start?' → '+end:''));
+    if(mine.length)out.push('<div><b>'+heading+'</b> · '+escHtml(mine.join(', '))+'</div>');
+    if(gaps.length)out.push('<div style="color:var(--red)"><b>Needs coverage</b> · '+heading+' · '+escHtml(gaps.join(', '))+'</div>');
+  }
+  return out.length?'<section class="panel" style="margin-bottom:14px;line-height:1.8"><strong>Leave coverage</strong>'+out.join('')+'</section>':'';
+}
+
 function lvRenderLogForm(){
   const mems=lvGetMembers();
   const memOpts=mems.map(m=>`<option value="${m.name}">${m.name}${m.region?' ('+m.region+')':''}</option>`).join('');
@@ -13629,12 +13718,12 @@ function lvRenderLogForm(){
     <div class="fg fg3">
       <div><label class="flabel" for="lv-f-from">Leave from</label><input class="finput nb" id="lv-f-from" type="date" required onchange="lvSetLeaveEndMinimum()"/></div>
       <div><label class="flabel" for="lv-f-to">Leave to</label><input class="finput nb" id="lv-f-to" type="date"/></div>
-      <div><label class="flabel">CDM name</label><select class="finput nb" id="lv-f-cdm"><option value="">— Select member —</option>${memOpts}</select></div>
+      <div><label class="flabel">CDM name</label><select class="finput nb" id="lv-f-cdm" onchange="bbPreview()"><option value="">— Select member —</option>${memOpts}</select></div>
     </div>
     <div class="fg fg4">
       <div><label class="flabel">Leave type</label><select class="finput nb" id="lv-f-type">${typeOpts}</select></div>
       <div><label class="flabel">No. of days</label><input class="finput nb" id="lv-f-days" type="number" min="0.5" step="0.5" value="1"/></div>
-      <div><label class="flabel">Buddy</label><select class="finput nb" id="lv-f-buddy">${buddyOpts}</select></div>
+      <div><label class="flabel">Default buddy</label><select class="finput nb" id="lv-f-buddy">${buddyOpts}</select><div id="bb-preview" style="margin-top:6px;font-size:12px"></div></div>
       <div><label class="flabel">Handover document</label><select class="finput nb" id="lv-f-handover">${statusOpts}</select></div>
     </div>
     <div class="fg fg3">
@@ -13691,6 +13780,10 @@ async function lvSubmit(){
     ts:Date.now(),
     addedBy:CU.name,
   };
+  if(bbRows(mem).length){
+    entry.coveragePlan=bbPlan(mem,mem.buddy);
+    entry.buddy=bbLabel(entry.coveragePlan);
+  }else if(entry.buddy===cdm){toast('Choose another buddy');return;}
   await fbPush('leaves',entry);
   lvClearForm();
   toast('Leave entry added');
@@ -13759,7 +13852,7 @@ function lvRenderRecords(){
     <td><span class="lv-region">${e.region||'—'}</span></td>
     <td>${lvTypeBadge(e.type)}</td>
     <td style="text-align:center">${e.days}</td>
-    <td style="color:var(--text3);white-space:nowrap">${e.buddy||'—'}</td>
+    <td style="color:var(--text3);white-space:nowrap">${escHtml(e.buddy||'—')}${CU.isAdmin&&(e.coveragePlan||bbRows(bbOwner(e.cdm)).length)?`<br><button class="btn sm" onclick="bbRefresh('${e._key}')">Refresh buddies</button>`:''}</td>
     <td>${stSelect(e._key,'handover',e.handover)}</td>
     <td>${stSelect(e._key,'briefing',e.briefing)}</td>
     <td>${stSelect(e._key,'cal',e.cal)}</td>
