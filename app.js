@@ -9754,6 +9754,8 @@ function ltSelectOrderHealth(){
 function ltSelect(key){if(key===OH_KEY)ohMode='today';_activeTracker=key;const t=D.trackers[key];_activeTrackerSheet=key===OH_KEY&&t?.sheets?.MY?'MY':t?.sheets?Object.keys(t.sheets)[0]:null;renderLiveTrackers();}
 
 const trackerComplianceViews=new Map();
+let aoNoonTimer;
+function aoDueTime(date){return Date.parse(date+'T12:00:00+08:00');}
 
 function setTrackerCompliance(key,settings){
   if(!CU?.isAdmin)return;
@@ -9794,7 +9796,7 @@ function collectTrackerMemberChecks(tracker,date,monthly,asOf){
     }else{
       const columns=aoFindDateCols(sheet.row0||[],date,sheet.row1||[]);
       if(!columns.length)continue;
-      const pastDue=asOf>=Date.parse(date+'T12:00:00+08:00');
+      const pastDue=asOf>=aoDueTime(date);
       (sheet.rows||[]).forEach((row,index)=>{
         const store=String(row?.[0]||'').trim();
         if(!store||store.toUpperCase()==='TOTAL'||!aoRowIsActive(sheet,index))return;
@@ -9815,7 +9817,7 @@ function renderTrackerCompliance(key,tracker,settings){
   const today=ohToday('SG'), asOf=now().getTime();
   const day=new Date(today+'T12:00:00');
   if(!finance){
-    if(asOf<Date.parse(today+'T12:00:00+08:00'))day.setDate(day.getDate()-1);
+
     while(!aoIsEntryDate(ds(day)))day.setDate(day.getDate()-1);
   }
   const date=settings.date&&settings.date<=today?settings.date:ds(day);
@@ -9823,6 +9825,20 @@ function renderTrackerCompliance(key,tracker,settings){
   const keyArg=escHtml(JSON.stringify(key));
   const update='setTrackerCompliance('+keyArg+',';
   const members=collectTrackerMemberChecks(tracker,date,monthly,asOf);
+  let summary='';
+  if(!finance){
+    const pending=members.reduce((n,m)=>n+m.upcoming,0);
+    const overdue=members.reduce((n,m)=>n+m.followUp,0);
+    const complete=members.reduce((n,m)=>n+m.complete,0);
+    const remaining=aoDueTime(date)-asOf;
+    if(remaining>0&&pending){
+      aoNoonTimer=setTimeout(()=>{
+        if(_activeTracker===key&&trackerComplianceViews.get(key)?.open)renderLiveTrackers();
+      },remaining+100);
+    }
+    if(members.length)summary='<p style="margin:12px 0"><strong>'+complete+' of '+(complete+pending+overdue)+' checks complete</strong> · '+
+      (remaining>0?pending+' pending. Missing inputs will appear for follow-up at 12 noon SGT.':overdue+' overdue.')+'</p>';
+  }
   return '<div style="padding:12px 14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+
     '<label>'+(finance?'Reporting date':'Date')+' <input class="finput" type="date" value="'+escHtml(date)+'" max="'+escHtml(today)+'" onchange="'+update+'{date:this.value})"></label>'+
     (finance?'<label>Cycle <select class="finput" onchange="'+update+'{monthly:this.value===&quot;monthly&quot;})">'+
@@ -9830,7 +9846,7 @@ function renderTrackerCompliance(key,tracker,settings){
     '<label><input type="checkbox" onchange="'+update+'{followUp:this.checked})"'+(settings.followUp?' checked':'')+'> Needs follow-up only</label></div>'+
     '<p style="margin:10px 0;color:var(--text3)">'+(finance?'Shows each platform’s latest report due on or before the selected date. ':'')+
     'Based on current active stores and assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
-    (!finance&&settings.open==='history'?renderAOCheckHistory(members,date,settings.followUp):
+    summary+(settings.followUp&&summary&&asOf<aoDueTime(date)?'':!finance&&settings.open==='history'?renderAOCheckHistory(members,date,settings.followUp):
       renderMemberChecks(members,date,settings.followUp))+'</div>';
 }
 
@@ -9847,12 +9863,13 @@ function renderAOCheckHistory(members,date,followUp){
 
 function buildTrackerContent(key){
   const t=D.trackers[key];if(!t)return'';
+  clearTimeout(aoNoonTimer);
   const settings=trackerComplianceViews.get(key)||{};
   const hasCompliance=CU?.isAdmin&&!t.ohLinked&&(t.category==='Finance'||t.category==='AO Tracker');
-  const complianceNav=hasCompliance?'<div aria-label="Tracker view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
+  const complianceNav=(!t.ohLinked&&t.category==='AO Tracker'?'<div style="padding:10px 14px;color:var(--text)"><strong>Daily deadline · 12 noon SGT (UTC+8) · All regions</strong></div>':'')+(hasCompliance?'<div aria-label="Tracker view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
     [[false,'Tracker'],...(t.category==='AO Tracker'?[['history','History']]:[]),[true,'Member Compliance']].map(([open,label])=>
       '<button type="button" class="btn sm '+((settings.open||false)===open?'primary':'')+'" aria-pressed="'+((settings.open||false)===open)+
-      '" onclick="setTrackerCompliance('+escHtml(JSON.stringify(key))+',{open:'+escHtml(JSON.stringify(open))+'})">'+label+'</button>').join('')+'</div>':'';
+      '" onclick="setTrackerCompliance('+escHtml(JSON.stringify(key))+',{open:'+escHtml(JSON.stringify(open))+'})">'+label+'</button>').join('')+'</div>':'');
   if(hasCompliance&&settings.open)return complianceNav+renderTrackerCompliance(key,t,settings);
   const sheets=t.sheets||{};
   const allNames=Object.keys(sheets);
