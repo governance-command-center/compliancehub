@@ -9830,7 +9830,19 @@ function renderTrackerCompliance(key,tracker,settings){
     '<label><input type="checkbox" onchange="'+update+'{followUp:this.checked})"'+(settings.followUp?' checked':'')+'> Needs follow-up only</label></div>'+
     '<p style="margin:10px 0;color:var(--text3)">'+(finance?'Shows each platform’s latest report due on or before the selected date. ':'')+
     'Based on current active stores and assignments. Status reflects saved inputs. Verify assignments before following up on older dates.</p>'+
-    renderMemberChecks(members,date,settings.followUp)+'</div>';
+    (!finance&&settings.open==='history'?renderAOCheckHistory(members,date,settings.followUp):
+      renderMemberChecks(members,date,settings.followUp))+'</div>';
+}
+
+function renderAOCheckHistory(members,date,followUp){
+  const rows=members.flatMap(({member,checks})=>checks
+    .filter(check=>!followUp||ohCheckNeedsFollowUp(check))
+    .map(check=>[member,...[check.store,check.region,check.platform,check.lead||'—',
+      check.state==='No inputs'?'Non-compliant (No inputs)':check.state==='Not yet due'?'Pending (Not yet due)':check.state,
+      check.missing.map(ohStatusLabel).join(', ')||'—'].map(escHtml)]));
+  return '<h3>Abnormal Orders · '+escHtml(date)+' · '+rows.length+' checks</h3>'+
+    (rows.length?ohHistoryTable('CDM',[],rows,['Brand','Region','Platform','Team Lead','Status','Missing inputs']):
+      '<p>'+(members.length?'No checks need follow-up.':'No required checks for this date.')+'</p>');
 }
 
 function buildTrackerContent(key){
@@ -9838,9 +9850,9 @@ function buildTrackerContent(key){
   const settings=trackerComplianceViews.get(key)||{};
   const hasCompliance=CU?.isAdmin&&!t.ohLinked&&(t.category==='Finance'||t.category==='AO Tracker');
   const complianceNav=hasCompliance?'<div aria-label="Tracker view" style="display:flex;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border)">'+
-    [[false,'Tracker'],[true,'Member Compliance']].map(([open,label])=>
-      '<button type="button" class="btn sm '+(!!settings.open===open?'primary':'')+'" aria-pressed="'+(!!settings.open===open)+
-      '" onclick="setTrackerCompliance('+escHtml(JSON.stringify(key))+',{open:'+open+'})">'+label+'</button>').join('')+'</div>':'';
+    [[false,'Tracker'],...(t.category==='AO Tracker'?[['history','History']]:[]),[true,'Member Compliance']].map(([open,label])=>
+      '<button type="button" class="btn sm '+((settings.open||false)===open?'primary':'')+'" aria-pressed="'+((settings.open||false)===open)+
+      '" onclick="setTrackerCompliance('+escHtml(JSON.stringify(key))+',{open:'+escHtml(JSON.stringify(open))+'})">'+label+'</button>').join('')+'</div>':'';
   if(hasCompliance&&settings.open)return complianceNav+renderTrackerCompliance(key,t,settings);
   const sheets=t.sheets||{};
   const allNames=Object.keys(sheets);
